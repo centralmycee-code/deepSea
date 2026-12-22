@@ -31,9 +31,44 @@ htmlcov/
 
 # Streamlit secrets & local DB
 .streamlit/secrets.toml
+secrets.toml
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-journal
+
+# Vault storage & encrypted files (never commit)
+vault_storage/
+vault/
+*.enc
+*.fernet
+
+# Keys, tokens, env files (never commit)
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*token*
+!**/*token*.py
+id_rsa*
+id_ed25519*
+
+# Runtime output under data/ (curated Colab results in data/precomputed/ are allowed)
+data/*
+!data/precomputed/
+data/precomputed/*
+!data/precomputed/.gitkeep
+!data/precomputed/*.json
+!data/precomputed/*.csv
+!data/precomputed/*.png
+!data/precomputed/README.md
+outputs/
+runs/
 
 # OS / IDE
 .DS_Store

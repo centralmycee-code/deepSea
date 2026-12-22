@@ -89,6 +89,7 @@ def test_vault_encrypt_per_user_isolation_and_delete(tmp_path: Path) -> None:
 
 
 def test_vault_page_smoke() -> None:
-    at = AppTest.from_file("pages/1_Vault.py")
+    vault_page = Path(__file__).resolve().parent.parent / "pages" / "1_Vault.py"
+    at = AppTest.from_file(str(vault_page))
     at.run(timeout=30)
     assert not at.exception

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import streamlit as st
 
-from app import render_environment_banners
 from deepguard.auth import render_auth_gate
 from deepguard.db import init_db
+from deepguard.ui import render_environment_banners
 from deepguard.vault import (
     VaultValidationError,
     add_vault_image,
