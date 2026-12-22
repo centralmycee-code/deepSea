@@ -1,4 +1,4 @@
-"""Page 3: Seed SIMULATED demo data and run the MPI near-duplicate search."""
+"""Page 3: Seed SIMULATED demo data, run MPI search, and assess deepfake likelihood."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from deepguard.corpora import CATEGORIES, CORPORA_DIR
 from deepguard.db import init_db
 from deepguard.ui import render_environment_banners
 
-st.set_page_config(page_title="DeepGuard — Scan", page_icon="🔎", layout="wide")
+st.set_page_config(page_title="DeepGuard — Scan & Detect", page_icon="🔎", layout="wide")
 ROOT = Path(__file__).resolve().parent.parent
 QUERY_OPTIONS = ("Seeded query A (SIMULATED)", "Seeded no-match query B (SIMULATED)", "One of my vault images")
 
@@ -82,11 +82,79 @@ def get_query(user: dict) -> tuple[dict | None, str, bytes | None]:
     return fingerprint_bytes(raw), rel, raw
 
 
+def run_detection_on_matches(user: dict, scan_id: str, res: dict, det_threshold: float) -> None:
+    """Run CUDA (or labeled CPU fallback) deepfake detection on qualifying scan matches."""
+    from deepguard.detector_cuda import detect_images
+
+    qualifying = [r for r in res["results"] if r.get("qualifies") and r.get("status") == "match"]
+    det_inputs = []
+    for r in qualifying:
+        img_path = CORPORA_DIR / r["rel"]
+        raw_bytes = img_path.read_bytes() if img_path.exists() else b""
+        det_inputs.append({"id": r["rel"], "bytes": raw_bytes})
+
+    det_out = detect_images(det_inputs, threshold=det_threshold)
+    by_id = {d["id"]: d for d in det_out["results"]}
+
+    for r in res["results"]:
+        d = by_id.get(r["rel"])
+        if d is not None:
+            r["deepfake_likelihood_pct"] = d["likelihood_pct"]
+            r["deepfake_label"] = d["label"]
+            r["detector_model"] = d["model_name"]
+            r["detector_device"] = d["device"].upper()
+            r["detector_error"] = d["error"]
+        else:
+            r["deepfake_likelihood_pct"] = None
+            r["deepfake_label"] = None
+            r["detector_model"] = None
+            r["detector_device"] = None
+            r["detector_error"] = None
+
+    res["detection"] = {
+        "device": det_out["device"],
+        "is_cuda": det_out["is_cuda"],
+        "backend": det_out["backend"],
+        "model_name": det_out["model_name"],
+        "hf_model_id": det_out["hf_model_id"],
+        "threshold": det_out["threshold"],
+        "uncertain_band": det_out["uncertain_band"],
+        "banner": det_out["banner"],
+        "disclaimer": det_out["disclaimer"],
+        "preprocess_ms": det_out["preprocess_ms"],
+        "inference_ms": det_out["inference_ms"],
+        "assessed_count": len(det_inputs),
+    }
+
+    label_counts: dict[str, int] = {}
+    for d in det_out["results"]:
+        lbl = str(d["label"])
+        label_counts[lbl] = label_counts.get(lbl, 0) + 1
+
+    append_event(
+        user["username"],
+        "detect",
+        {
+            "scan_id": scan_id,
+            "assessed_count": len(det_inputs),
+            "candidate_sha256s": [d["sha256"] for d in det_out["results"] if d.get("sha256")],
+            "device": det_out["device"],
+            "model_name": det_out["model_name"],
+            "threshold": det_out["threshold"],
+            "label_counts": label_counts,
+            "preprocess_ms": det_out["preprocess_ms"],
+            "inference_ms": det_out["inference_ms"],
+        },
+    )
+
+
 def render_result(res: dict) -> None:
     st.subheader("Results")
     st.info(f"Executed via **{res['execution']}** — backend: `{res['backend']}`")
-    st.warning(f"⚠️ {res['threshold_note']}. Qualifies if SHA-256 matches exactly OR similarity ≥ "
-               f"{res['threshold']:.0f}%.")
+    st.warning(
+        f"⚠️ {res['threshold_note']}. Qualifies if SHA-256 matches exactly OR similarity ≥ "
+        f"{res['threshold']:.0f}%."
+    )
     c1, c2, c3, c4 = st.columns(4)
     t = res["summary"]["total"]
     c1.metric("Wall time (MPI_Wtime, incl. gather)", f"{res['wall_time_s']:.4f} s")
@@ -94,9 +162,49 @@ def render_result(res: dict) -> None:
     c3.metric("No match", t["no_match"])
     c4.metric("Inaccessible", t["inaccessible"])
 
+    det = res.get("detection")
+    if det:
+        st.subheader("Deepfake Assessment on Qualifying Matches")
+        if det.get("banner"):
+            st.warning(f"⚠️ {det['banner']}")
+        st.caption(
+            f"**Classifier Model:** `{det['model_name']}` | "
+            f"**Execution Device:** `{det['device'].upper()}` (`{det['backend']}`) | "
+            f"**Decision Threshold:** `{det['threshold']:.0f}%` (±`{det['uncertain_band']:.0f}%` uncertain band) | "
+            f"**Preprocess / Inference:** `{det['preprocess_ms']:.2f} ms` / `{det['inference_ms']:.2f} ms`"
+        )
+        st.info(f"ℹ️ {det['disclaimer']}")
+
+        qualifying_rows = [
+            {
+                "source_label": "SIMULATED",
+                "source_category": r["source_category"],
+                "source_ref": r["source_ref"],
+                "match_similarity_pct": r["similarity"],
+                "exact_sha256": r["exact_sha256"],
+                "deepfake_likelihood_pct": r.get("deepfake_likelihood_pct"),
+                "deepfake_assessment": r.get("deepfake_label"),
+                "detector_device": r.get("detector_device"),
+                "detector_model": r.get("detector_model"),
+                "candidate_id": r["rel"],
+                "sha256": r["sha256"],
+                "detector_error": r.get("detector_error") or "",
+            }
+            for r in res["results"]
+            if r.get("qualifies") and r.get("status") == "match"
+        ]
+        if qualifying_rows:
+            st.write("**Match Score & Deepfake Likelihood (Side by Side — SIMULATED sources)**")
+            st.dataframe(qualifying_rows, width="stretch", hide_index=True)
+        else:
+            st.caption("No qualifying matches reached the scan threshold, so 0 images were sent to the detector.")
+
     st.write("**Per-source status** (SIMULATED sources)")
-    st.dataframe([{"source_category": k, **v} for k, v in res["summary"]["by_category"].items()],
-                 width="stretch", hide_index=True)
+    st.dataframe(
+        [{"source_label": "SIMULATED", "source_category": k, **v} for k, v in res["summary"]["by_category"].items()],
+        width="stretch",
+        hide_index=True,
+    )
     st.write("**Per-rank work**")
     st.dataframe(res["per_rank"], width="stretch", hide_index=True)
 
@@ -115,11 +223,30 @@ def render_result(res: dict) -> None:
         if ev["false_negatives"]:
             st.write(f"False negatives: `{', '.join(ev['false_negatives'])}`")
         if ev["true_matches_in_inaccessible_sources"]:
-            st.write("True matches not scanned (inaccessible): "
-                     f"`{', '.join(ev['true_matches_in_inaccessible_sources'])}`")
+            st.write(
+                "True matches not scanned (inaccessible): "
+                f"`{', '.join(ev['true_matches_in_inaccessible_sources'])}`"
+            )
 
-    cols = ["status", "similarity", "exact_sha256", "source_category", "ref_type", "source_ref",
-            "rel", "collected_at", "scanned_at_utc", "rank", "hamming", "phash64", "sha256", "reason"]
+    cols = [
+        "status",
+        "similarity",
+        "exact_sha256",
+        "deepfake_likelihood_pct",
+        "deepfake_label",
+        "detector_device",
+        "source_category",
+        "ref_type",
+        "source_ref",
+        "rel",
+        "collected_at",
+        "scanned_at_utc",
+        "rank",
+        "hamming",
+        "phash64",
+        "sha256",
+        "reason",
+    ]
     st.write("**All candidates** (SIMULATED)")
     st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], width="stretch", hide_index=True)
 
@@ -127,7 +254,7 @@ def render_result(res: dict) -> None:
 def render_scan_section(user: dict) -> None:
     from deepguard.search_mpi import ScanSelectionError, evaluate, load_sources, run_search, select_candidates
 
-    st.subheader("Near-duplicate scan")
+    st.subheader("Near-duplicate scan & deepfake assessment")
     sources = load_sources()
     if not sources:
         st.info("No corpora found. Click **Seed demo data** first.")
@@ -144,9 +271,22 @@ def render_scan_section(user: dict) -> None:
         by_rel = {f"{s['rel']} — {s['source_ref']}": s["rel"] for s in sources}
         files = [by_rel[x] for x in st.multiselect("Individual sources", list(by_rel))]
 
-    inacc_opts = ["(none)", *CATEGORIES, *[s["rel"] for s in sources]]
-    inacc = st.selectbox("Mark one source inaccessible (demo)", inacc_opts)
-    inaccessible = [] if inacc == "(none)" else [inacc]
+    col_inacc, col_thresh = st.columns(2)
+    with col_inacc:
+        inacc_opts = ["(none)", *CATEGORIES, *[s["rel"] for s in sources]]
+        inacc = st.selectbox("Mark one source inaccessible (demo)", inacc_opts)
+        inaccessible = [] if inacc == "(none)" else [inacc]
+    with col_thresh:
+        det_threshold = float(
+            st.slider(
+                "Deepfake classification threshold (%)",
+                min_value=10,
+                max_value=90,
+                value=50,
+                step=5,
+                help="Default 50% (±10% uncertain band). Score is a model output, not proof of manipulation.",
+            )
+        )
 
     launcher = mpi_launcher()
     if launcher:
@@ -154,8 +294,10 @@ def render_scan_section(user: dict) -> None:
         st.caption(f"MPI launcher found: `{launcher}` — scan runs as a subprocess.")
     else:
         n_ranks = 1
-        st.caption("mpiexec/mpirun + mpi4py not available: scan runs **1 rank in-process** "
-                   "(same code path, single-process communicator).")
+        st.caption(
+            "mpiexec/mpirun + mpi4py not available: scan runs **1 rank in-process** "
+            "(same code path, single-process communicator)."
+        )
 
     try:
         selected = select_candidates(sources, "general" if mode.startswith("General") else "custom", cats, files)
@@ -169,34 +311,69 @@ def render_scan_section(user: dict) -> None:
 
     if st.button("Run scan", type="primary", disabled=query_fp is None):
         scan_id = str(uuid.uuid4())
-        append_event(user["username"], "scan_start", {
-            "scan_id": scan_id, "mode": "general" if mode.startswith("General") else "custom",
-            "query_sha256": query_fp["sha256"], "categories": sel_cats, "n_sources": len(selected),
-            "inaccessible": inaccessible, "ranks": int(n_ranks)})
+        append_event(
+            user["username"],
+            "scan_start",
+            {
+                "scan_id": scan_id,
+                "mode": "general" if mode.startswith("General") else "custom",
+                "query_sha256": query_fp["sha256"],
+                "categories": sel_cats,
+                "n_sources": len(selected),
+                "inaccessible": inaccessible,
+                "ranks": int(n_ranks),
+            },
+        )
         try:
             if launcher:
-                args = ["--query-sha", query_fp["sha256"], "--query-phash", query_fp["phash64"],
-                        "--inaccessible", ",".join(inaccessible)]
+                args = [
+                    "--query-sha",
+                    query_fp["sha256"],
+                    "--query-phash",
+                    query_fp["phash64"],
+                    "--inaccessible",
+                    ",".join(inaccessible),
+                ]
                 if mode.startswith("Custom"):
                     args += ["--mode", "custom", "--categories", ",".join(cats), "--files", ",".join(files)]
                 with st.spinner(f"Running MPI scan on {n_ranks} ranks..."):
                     res = run_via_subprocess(launcher, int(n_ranks), args)
             else:
                 bar = st.progress(0.0, text="Scanning...")
-                res = run_search(query_fp, selected, CORPORA_DIR, inaccessible,
-                                 progress=lambda i, n: bar.progress(i / n, text=f"Scanned {i}/{n}"))
+                res = run_search(
+                    query_fp,
+                    selected,
+                    CORPORA_DIR,
+                    inaccessible,
+                    progress=lambda i, n: bar.progress(i / n, text=f"Scanned {i}/{n}"),
+                )
                 res["evaluation"] = evaluate(res)
                 res["execution"] = "in-process, 1 rank"
         except Exception as exc:
             append_event(user["username"], "scan_finish", {"scan_id": scan_id, "status": "error"})
             st.error(f"Scan failed: {exc}")
             return
+
+        res["scan_id"] = scan_id
         t = res["summary"]["total"]
         ev = res.get("evaluation") or {}
-        append_event(user["username"], "scan_finish", {
-            "scan_id": scan_id, "status": "ok", "matches": t["match"], "no_match": t["no_match"],
-            "inaccessible": t["inaccessible"], "wall_time_s": res["wall_time_s"],
-            "backend": res["backend"], "fp": ev.get("fp"), "fn": ev.get("fn")})
+        append_event(
+            user["username"],
+            "scan_finish",
+            {
+                "scan_id": scan_id,
+                "status": "ok",
+                "matches": t["match"],
+                "no_match": t["no_match"],
+                "inaccessible": t["inaccessible"],
+                "wall_time_s": res["wall_time_s"],
+                "backend": res["backend"],
+                "fp": ev.get("fp"),
+                "fn": ev.get("fn"),
+            },
+        )
+
+        run_detection_on_matches(user, scan_id, res, det_threshold)
         st.session_state["last_scan"] = res
 
     if "last_scan" in st.session_state:
