@@ -72,6 +72,8 @@ data/precomputed/*
 !data/corpora/**
 outputs/
 runs/
+# Local benchmark output (commit Colab results deliberately with git add -f)
+results/
 
 # OS / IDE
 .DS_Store
