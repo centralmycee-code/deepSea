@@ -94,6 +94,28 @@
       "sha256": "17c467f3563bf92c091c09e7d2c4a61bc96b075cb73b86b023072e4eb2fa3f09",
       "simulated": true,
       "label": "SIMULATED"
+    },
+    {
+      "file": "case2_near_copy.jpg",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/000002",
+      "collected_at": "2026-12-02T12:00:00+00:00",
+      "sha256": "ab7d7bed422876ecd1df5762ee343b2c7c3879f6434c06c10953f20c5a8a8dab",
+      "simulated": true,
+      "label": "SIMULATED",
+      "case": "near_copy",
+      "case_no": 2
+    },
+    {
+      "file": "case7_metadata_stripped.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/000007",
+      "collected_at": "2026-12-07T12:00:00+00:00",
+      "sha256": "6a05e0ccbe580d41e28358df28b86f7f48197565bcc4975588ff7403f9514ad1",
+      "simulated": true,
+      "label": "SIMULATED",
+      "case": "metadata_stripped",
+      "case_no": 7
     }
   ]
 }

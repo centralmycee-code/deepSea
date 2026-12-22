@@ -1,10 +1,12 @@
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@pytest.mark.slow
 def test_app_smoke() -> None:
     """Verify app.py boots headless without exceptions and shows the banners."""
     at = AppTest.from_file(str(ROOT / "app.py"))

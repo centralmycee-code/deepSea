@@ -94,6 +94,17 @@
       "sha256": "715e2175ff6fd2df2408805f3930bf26cfa9bb37b4aef1719ab90198cb0c4d42",
       "simulated": true,
       "label": "SIMULATED"
+    },
+    {
+      "file": "case5_manipulated.jpg",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-0005",
+      "collected_at": "2026-12-05T12:00:00+00:00",
+      "sha256": "9bf559dcc7a36ab0538fb689c13250399ce3158e914b28806a531e0d1170f69a",
+      "simulated": true,
+      "label": "SIMULATED",
+      "case": "manipulated_copy",
+      "case_no": 5
     }
   ]
 }

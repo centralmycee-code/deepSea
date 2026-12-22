@@ -94,6 +94,17 @@
       "sha256": "6f69db2efd458f4881ec3684a11aa3d5ffe94d5ec572ca48f26ea32602af27b2",
       "simulated": true,
       "label": "SIMULATED"
+    },
+    {
+      "file": "case1_exact_copy.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/repost/000001",
+      "collected_at": "2026-12-01T12:00:00+00:00",
+      "sha256": "36be0ff6bccac33d28baafe7324dd5999143cf6bbaac3f3998249e417df4ccf6",
+      "simulated": true,
+      "label": "SIMULATED",
+      "case": "exact_copy",
+      "case_no": 1
     }
   ]
 }

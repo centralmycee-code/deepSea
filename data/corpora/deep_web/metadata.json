@@ -94,6 +94,17 @@
       "sha256": "e0d7aaf9ee7fe7bb8828a713b4c080421db9584a567df92f457c86023b8b637b",
       "simulated": true,
       "label": "SIMULATED"
+    },
+    {
+      "file": "case4_genuine.jpg",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-0004",
+      "collected_at": "2026-12-04T12:00:00+00:00",
+      "sha256": "4175e83dd395048e1fdcf4bd6521d45c0b4a9b15e28dc2fb4183044a411bb6f2",
+      "simulated": true,
+      "label": "SIMULATED",
+      "case": "genuine",
+      "case_no": 4
     }
   ]
 }

@@ -88,6 +88,7 @@ def test_vault_encrypt_per_user_isolation_and_delete(tmp_path: Path) -> None:
     assert list_vault_images(alice["id"], db_path=db_path) == []
 
 
+@pytest.mark.slow
 def test_vault_page_smoke() -> None:
     vault_page = Path(__file__).resolve().parent.parent / "pages" / "1_Vault.py"
     at = AppTest.from_file(str(vault_page))
