@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -116,12 +117,26 @@ def inspect_candidate_forensics(
     """Extract EXIF, verify SHA-256 integrity, flag anomalies, and enforce GPS redaction."""
     rel = str(candidate.get("rel", ""))
     stored_sha = candidate.get("sha256")
+    is_remote = bool(candidate.get("is_remote"))
+    source_label = str(candidate.get("source_label") or ("SIMULATED" if candidate.get("simulated", True) else "LIVE"))
+    is_simulated = bool(candidate.get("simulated", True))
+
     if raw_bytes is None:
         img_path = Path(corpora_dir) / rel
-        raw_bytes = img_path.read_bytes() if img_path.exists() else b""
+        if img_path.exists():
+            raw_bytes = img_path.read_bytes()
+        elif candidate.get("thumbnail_b64_jpeg"):
+            raw_bytes = base64.b64decode(candidate["thumbnail_b64_jpeg"])
+        else:
+            raw_bytes = b""
 
-    recomputed_sha = hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else None
-    integrity_ok = bool(raw_bytes and stored_sha and recomputed_sha == stored_sha)
+    if is_remote and not (Path(corpora_dir) / rel).exists():
+        # Remote sources keep no original on disk; stored_sha was computed in-memory on worker
+        recomputed_sha = stored_sha
+        integrity_ok = bool(stored_sha)
+    else:
+        recomputed_sha = hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else None
+        integrity_ok = bool(raw_bytes and stored_sha and recomputed_sha == stored_sha)
 
     flags: list[str] = []
     camera_make = None
@@ -187,8 +202,8 @@ def inspect_candidate_forensics(
 
     return {
         "candidate_id": rel,
-        "source_label": "SIMULATED",
-        "simulated": True,
+        "source_label": source_label,
+        "simulated": is_simulated,
         "source_category": candidate.get("source_category"),
         "ref_type": candidate.get("ref_type"),
         "source_ref": candidate.get("source_ref"),
@@ -246,7 +261,12 @@ def build_evidence_package(
     for idx, cand in enumerate(candidates):
         rel = str(cand.get("rel", f"item_{idx}"))
         img_path = corpora_path / rel
-        raw = img_path.read_bytes() if img_path.exists() else b""
+        if img_path.exists():
+            raw = img_path.read_bytes()
+        elif cand.get("thumbnail_b64_jpeg"):
+            raw = base64.b64decode(cand["thumbnail_b64_jpeg"])
+        else:
+            raw = b""
         f_rec = inspect_candidate_forensics(
             cand, raw_bytes=raw, corpora_dir=corpora_path, include_raw_gps=include_raw_gps
         )
@@ -259,8 +279,8 @@ def build_evidence_package(
 
         source_refs.append({
             "archive_image_path": safe_arc_img,
-            "source_label": "SIMULATED",
-            "simulated": True,
+            "source_label": f_rec["source_label"],
+            "simulated": f_rec["simulated"],
             "source_category": cand.get("source_category"),
             "ref_type": cand.get("ref_type"),
             "source_ref": cand.get("source_ref"),

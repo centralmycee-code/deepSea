@@ -80,6 +80,21 @@ def load_allowlist(allowlist_path: Path | str | None = None) -> set[str]:
     return allowed
 
 
+def _log_and_refuse(target: str, reason: str, is_onion: bool, db_path: Path | str | None) -> None:
+    target_hash = hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
+    logger.warning("Tor crawler hard-refused '%s' (%s, sha256=%s)", target, reason, target_hash)
+    try:
+        append_event(
+            "tor_crawler",
+            "tor_allowlist_refused",
+            {"authority_sha256_prefix": target_hash, "is_onion": is_onion, "reason": reason},
+            db_path=db_path,
+        )
+    except Exception:
+        pass
+    raise AllowlistRefusedError(f"Hard-refused '{target}': {reason}.")
+
+
 def verify_host_allowlisted(
     url: str,
     allowlist_path: Path | str | None = None,
@@ -88,35 +103,28 @@ def verify_host_allowlisted(
     """Enforce allowlist membership. Returns ``(clean_url, host, port, is_onion)`` or raises."""
     parsed = urlparse((url or "").strip())
     scheme = (parsed.scheme or "").lower()
-    if scheme != "http":
-        raise AllowlistRefusedError(f"Refused scheme '{scheme or 'empty'}' (Onion Lab allows http only).")
-
     host = (parsed.hostname or "").strip().lower().rstrip(".")
+    is_onion = host.endswith(".onion")
+
+    if scheme != "http":
+        _log_and_refuse(
+            f"{scheme}://{host or 'unknown'}",
+            f"scheme '{scheme or 'empty'}' not permitted (http only)",
+            is_onion,
+            db_path,
+        )
+
     port = parsed.port or 80
     if not host:
-        raise AllowlistRefusedError("URL has no hostname.")
+        _log_and_refuse(url or "", "missing_hostname", False, db_path)
 
     allowed = load_allowlist(allowlist_path)
     authority = f"{host}:{port}"
-    is_onion = host.endswith(".onion")
 
     # .onion matches by hostname (port 80); local fallback matches exact 127.0.0.1:<port>
     permitted = (is_onion and port == 80 and host in allowed) or (authority in allowed)
     if not permitted:
-        host_hash = hashlib.sha256(authority.encode("utf-8")).hexdigest()[:16]
-        logger.warning("Tor crawler hard-refused non-allowlisted authority '%s' (sha256=%s)", authority, host_hash)
-        try:
-            append_event(
-                "tor_crawler",
-                "tor_allowlist_refused",
-                {"authority_sha256_prefix": host_hash, "is_onion": is_onion, "reason": "not_in_allowlist"},
-                db_path=db_path,
-            )
-        except Exception:
-            pass
-        raise AllowlistRefusedError(
-            f"Hard-refused '{authority}': host is NOT in the self-hosted Onion Lab allowlist."
-        )
+        _log_and_refuse(authority, "not_in_allowlist", is_onion, db_path)
 
     return url.strip(), host, port, is_onion
 

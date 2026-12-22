@@ -1,4 +1,4 @@
-"""Page 3: Seed SIMULATED demo data, run MPI search, and assess deepfake likelihood."""
+"""Page 3: Seed SIMULATED demo data, run MPI search (SIMULATED + LIVE + self-hosted Onion Lab), and assess deepfakes."""
 
 from __future__ import annotations
 
@@ -19,7 +19,21 @@ from deepguard.audit import append_event
 from deepguard.auth import render_auth_gate
 from deepguard.corpora import CATEGORIES, CORPORA_DIR
 from deepguard.db import init_db
+from deepguard.sources.authorized_url import (
+    AUTHORIZED_URL_LABEL,
+    AuthorizationRequiredError,
+    discover_authorized_url_candidates,
+)
+from deepguard.sources.live_openverse import OPENVERSE_LABEL, discover_openverse_candidates
 from deepguard.ui import render_environment_banners
+from onion_lab.start_lab import (
+    RUNTIME_STATE_FILE,
+    TOR_FALLBACK_BANNER,
+    TOR_SOURCE_LABEL,
+    start_lab,
+    stop_lab,
+    stop_service,
+)
 
 st.set_page_config(page_title="DeepGuard — Scan & Detect", page_icon="🔎", layout="wide")
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,7 +42,7 @@ QUERY_OPTIONS = ("Seeded query A (SIMULATED)", "Seeded no-match query B (SIMULAT
 
 def render_seed_section() -> None:
     st.subheader("Demo data (SIMULATED)")
-    st.caption("All corpora are SIMULATED: synthetic Pillow images, no real people, no real URLs.")
+    st.caption("Default corpora are SIMULATED: synthetic Pillow images, no real people, no real URLs (works offline).")
     if st.button("Seed demo data"):
         from deepguard.seeder import seed_demo
 
@@ -81,6 +95,24 @@ def get_query(user: dict) -> tuple[dict | None, str, bytes | None]:
         return None, rel, None
     raw = path.read_bytes()
     return fingerprint_bytes(raw), rel, raw
+
+
+def _onion_runtime_snapshot() -> dict:
+    if not RUNTIME_STATE_FILE.exists():
+        return {"running": False, "status": "inaccessible", "mode": "stopped", "banner": None, "services": {}}
+    try:
+        data = json.loads(RUNTIME_STATE_FILE.read_text(encoding="utf-8"))
+        svcs = data.get("services") or {}
+        any_up = any(not s.get("stopped_for_demo") for s in svcs.values())
+        return {
+            "running": True,
+            "status": "ok" if any_up else "inaccessible",
+            "mode": data.get("mode", "local_simulation"),
+            "banner": data.get("banner"),
+            "services": svcs,
+        }
+    except Exception:
+        return {"running": False, "status": "inaccessible", "mode": "error", "banner": None, "services": {}}
 
 
 def run_detection_on_matches(user: dict, scan_id: str, res: dict, det_threshold: float) -> None:
@@ -157,6 +189,8 @@ def run_detection_on_matches(user: dict, scan_id: str, res: dict, det_threshold:
 def render_result(res: dict) -> None:
     st.subheader("Results")
     st.info(f"Executed via **{res['execution']}** — backend: `{res['backend']}`")
+    if res.get("onion_banner"):
+        st.warning(f"⚠️ {res['onion_banner']}")
     st.warning(
         f"⚠️ {res['threshold_note']}. Qualifies if SHA-256 matches exactly OR similarity ≥ "
         f"{res['threshold']:.0f}%."
@@ -175,6 +209,10 @@ def render_result(res: dict) -> None:
             f"`{tm['max_remote_io_s']:.4f} s` (`{tm['remote_url_items_processed']}` URLs)"
         )
 
+    if res.get("source_status_rows"):
+        st.write("**Selected External / Live / Onion Source Status (`ok` / `inaccessible`)**")
+        st.dataframe(res["source_status_rows"], width="stretch", hide_index=True)
+
     det = res.get("detection")
     if det:
         st.subheader("Deepfake Assessment on Qualifying Matches")
@@ -190,7 +228,7 @@ def render_result(res: dict) -> None:
 
         qualifying_rows = [
             {
-                "source_label": "SIMULATED",
+                "source_label": r.get("source_label", "SIMULATED"),
                 "source_category": r["source_category"],
                 "source_ref": r["source_ref"],
                 "match_similarity_pct": r["similarity"],
@@ -199,6 +237,8 @@ def render_result(res: dict) -> None:
                 "deepfake_assessment": r.get("deepfake_label"),
                 "detector_device": r.get("detector_device"),
                 "detector_model": r.get("detector_model"),
+                "license": r.get("license", ""),
+                "creator": r.get("creator", ""),
                 "candidate_id": r["rel"],
                 "sha256": r["sha256"],
                 "detector_error": r.get("detector_error") or "",
@@ -207,7 +247,7 @@ def render_result(res: dict) -> None:
             if r.get("qualifies") and r.get("status") == "match"
         ]
         if qualifying_rows:
-            st.write("**Match Score & Deepfake Likelihood (Side by Side — SIMULATED sources)**")
+            st.write("**Match Score & Deepfake Likelihood (Side by Side)**")
             st.dataframe(qualifying_rows, width="stretch", hide_index=True)
         else:
             st.caption("No qualifying matches reached the scan threshold, so 0 images were sent to the detector.")
@@ -222,7 +262,7 @@ def render_result(res: dict) -> None:
     st.dataframe(res["per_rank"], width="stretch", hide_index=True)
 
     ev = res.get("evaluation")
-    st.write("**Accuracy vs ground_truth.json**")
+    st.write("**Accuracy vs ground_truth.json (SIMULATED corpus items)**")
     if ev is None:
         st.caption("No ground truth for this query (not a seeded query): FP/FN not computable.")
     else:
@@ -252,6 +292,8 @@ def render_result(res: dict) -> None:
         "source_category",
         "ref_type",
         "source_ref",
+        "license",
+        "creator",
         "rel",
         "collected_at",
         "scanned_at_utc",
@@ -278,31 +320,86 @@ def render_scan_section(user: dict) -> None:
     if raw:
         st.image(raw, caption=f"Query: {query_label}", width=160)
 
-    mode = st.radio("Scan type", ("General Scan (all 4 categories)", "Custom Scan"), horizontal=True)
+    mode = st.radio("Scan type", ("General Scan (all 4 SIMULATED categories)", "Custom Scan"), horizontal=True)
     cats, files = [], []
-    include_live_general = False
-    openverse_kw = ""
+
+    use_openverse = False
+    openverse_kw = "abstract geometric pattern"
     openverse_limit = 10
+
+    use_auth_url = False
+    auth_urls_text = ""
+    auth_confirmed = False
+
+    use_onion_lab = False
+    onion_snap = _onion_runtime_snapshot()
+
     if mode.startswith("General"):
-        include_live_general = st.checkbox(
-            "Also include LIVE Openverse public-licensed image search (optional; keywords only, no image upload)",
+        use_openverse = st.checkbox(
+            f"Optional: include `{OPENVERSE_LABEL}` (Openverse keyword search; no image upload)",
             value=False,
         )
-        if include_live_general:
+        if use_openverse:
             c_kw, c_lim = st.columns([3, 1])
             with c_kw:
-                openverse_kw = st.text_input("Openverse search keywords", value="abstract geometric pattern")
+                openverse_kw = st.text_input("Openverse keywords", value=openverse_kw)
             with c_lim:
-                openverse_limit = int(st.number_input("Max Openverse thumbnails (<=30)", 1, 30, 10))
-    if mode.startswith("Custom"):
-        cats = st.multiselect("Categories", CATEGORIES)
-        by_rel = {f"{s['rel']} — {s['source_ref']}": s["rel"] for s in sources}
-        files = [by_rel[x] for x in st.multiselect("Individual sources", list(by_rel))]
+                openverse_limit = int(st.number_input("Max thumbnails (<=30)", 1, 30, 10))
+    else:
+        st.markdown("**1. SIMULATED Local Corpora**")
+        cats = st.multiselect("SIMULATED categories", CATEGORIES)
+        by_rel = {f"{s['rel']} — {s['source_ref']} [SIMULATED]": s["rel"] for s in sources}
+        files = [by_rel[x] for x in st.multiselect("Individual SIMULATED sources", list(by_rel))]
+
+        st.markdown("**2. Live & Self-Hosted Onion Sources**")
+        c_ov, c_au, c_tor = st.columns(3)
+        with c_ov:
+            use_openverse = st.checkbox(f"`{OPENVERSE_LABEL}`", value=False, key="cust_ov")
+            st.caption("Status: **on-demand** (HTTPS GET `api.openverse.org`, keywords only, in-memory thumbnails)")
+            if use_openverse:
+                openverse_kw = st.text_input("Keywords (no image leaves machine)", value=openverse_kw, key="cust_ov_kw")
+                openverse_limit = int(st.number_input("Page size (<=30)", 1, 30, 10, key="cust_ov_lim"))
+
+        with c_au:
+            use_auth_url = st.checkbox(f"`{AUTHORIZED_URL_LABEL}`", value=False, key="cust_au")
+            st.caption("Status: **requires ownership consent** (same-domain, robots.txt, DNS SSRF guard)")
+            if use_auth_url:
+                auth_urls_text = st.text_area(
+                    "Authorized page URLs (one per line)",
+                    placeholder="https://example.com",
+                    height=80,
+                )
+                auth_confirmed = st.checkbox(
+                    "I own or am authorized to scan this site",
+                    value=False,
+                    key="cust_au_consent",
+                )
+
+        with c_tor:
+            use_onion_lab = st.checkbox(f"`{TOR_SOURCE_LABEL}`", value=False, key="cust_tor")
+            st.caption(
+                f"Runtime status: **{onion_snap['status']}** "
+                f"(mode: `{onion_snap['mode']}`)"
+            )
+            if onion_snap.get("banner"):
+                st.warning(onion_snap["banner"])
+            with st.expander("Manage self-hosted Onion Lab (127.0.0.1 only)", expanded=False):
+                st.caption("Never uses Tor on Windows laptop; starts 2 local 127.0.0.1 synthetic servers.")
+                b1, b2, b3 = st.columns(3)
+                if b1.button("Start lab", key="btn_start_onion"):
+                    start_lab(no_tor=True if os.name == "nt" else None, publish_timeout_s=30.0)
+                    st.rerun()
+                if b2.button("Stop svc 2", key="btn_stop_svc2", disabled=not onion_snap["running"]):
+                    stop_service(2)
+                    st.rerun()
+                if b3.button("Stop lab", key="btn_stop_onion", disabled=not onion_snap["running"]):
+                    stop_lab()
+                    st.rerun()
 
     col_inacc, col_thresh = st.columns(2)
     with col_inacc:
         inacc_opts = ["(none)", *CATEGORIES, *[s["rel"] for s in sources]]
-        inacc = st.selectbox("Mark one source inaccessible (demo)", inacc_opts)
+        inacc = st.selectbox("Mark one SIMULATED source inaccessible (demo)", inacc_opts)
         inaccessible = [] if inacc == "(none)" else [inacc]
     with col_thresh:
         det_threshold = float(
@@ -327,22 +424,44 @@ def render_scan_section(user: dict) -> None:
             "(same code path, single-process communicator)."
         )
 
-    try:
-        selected = select_candidates(sources, "general" if mode.startswith("General") else "custom", cats, files)
-    except ScanSelectionError as exc:
-        st.error(str(exc))
+    has_external_tick = use_openverse or use_auth_url or use_onion_lab
+    if mode.startswith("Custom") and not cats and not files and not has_external_tick:
+        st.error("Custom scan: select at least one SIMULATED category, individual source, or live/onion source.")
         return
-    sel_cats = sorted({s["source_category"] for s in selected})
-    st.write(f"**Selected sources:** {len(selected)} files in {', '.join(sel_cats)} (all SIMULATED)")
+
+    local_preview = (
+        sources
+        if mode.startswith("General")
+        else [s for s in sources if s["source_category"] in cats or s["rel"] in files]
+    )
+    active_labels = []
+    if local_preview:
+        active_labels.append(f"{len(local_preview)} SIMULATED corpus files")
+    if use_openverse:
+        active_labels.append(OPENVERSE_LABEL)
+    if use_auth_url:
+        active_labels.append(AUTHORIZED_URL_LABEL)
+    if use_onion_lab:
+        active_labels.append(TOR_SOURCE_LABEL)
+    st.write(f"**Selected scope:** {', '.join(active_labels)}")
     if inaccessible:
         st.write(f"**Unavailable (demo):** `{inaccessible[0]}`")
 
     if st.button("Run scan", type="primary", disabled=query_fp is None):
         extra_candidates: list[dict] = []
-        if include_live_general:
-            from deepguard.sources.live_openverse import OPENVERSE_LABEL, discover_openverse_candidates
+        source_status_rows: list[dict] = []
+        onion_banner: str | None = None
 
+        # 1. Optional Openverse discovery
+        if use_openverse:
             disc = discover_openverse_candidates(openverse_kw, page_size=openverse_limit)
+            source_status_rows.append({
+                "source": "openverse",
+                "label": OPENVERSE_LABEL,
+                "status": "ok" if disc["status"] == "ok" else "inaccessible",
+                "discovered_urls": len(disc.get("candidates", [])),
+                "detail": disc.get("reason") or f"query='{openverse_kw}'",
+            })
             if disc["status"] == "ok":
                 extra_candidates.extend(disc["candidates"])
             else:
@@ -359,13 +478,79 @@ def render_scan_section(user: dict) -> None:
                     "precheck_reason": disc["reason"],
                 })
 
-        scan_selected = select_candidates(
-            sources,
-            "general" if mode.startswith("General") else "custom",
-            cats,
-            files,
-            extra_candidates=extra_candidates,
-        )
+        # 2. Optional Authorized URL discovery (blocks & writes audit event without consent checkbox!)
+        if use_auth_url:
+            raw_urls = [u.strip() for line in auth_urls_text.splitlines() for u in line.split(",") if u.strip()]
+            if not raw_urls:
+                st.error(f"{AUTHORIZED_URL_LABEL}: enter at least one http/https URL.")
+                return
+            try:
+                disc_au = discover_authorized_url_candidates(
+                    raw_urls,
+                    authorized_confirmed=auth_confirmed,
+                    user=user["username"],
+                )
+            except AuthorizationRequiredError as exc:
+                st.error(str(exc))
+                return
+            for p in disc_au["pages"]:
+                source_status_rows.append({
+                    "source": p["url"],
+                    "label": AUTHORIZED_URL_LABEL,
+                    "status": p["status"],
+                    "discovered_urls": p.get("images_discovered", 0),
+                    "detail": p.get("reason", ""),
+                })
+            extra_candidates.extend(disc_au["candidates"])
+
+        # 3. Optional Self-Hosted Onion Lab discovery
+        if use_onion_lab:
+            from crawler.tor_source import discover_onion_lab_candidates
+
+            disc_tor = discover_onion_lab_candidates()
+            onion_banner = disc_tor.get("banner")
+            if disc_tor["services"]:
+                for svc in disc_tor["services"]:
+                    source_status_rows.append({
+                        "source": f"{svc['service']} ({svc.get('onion') or svc.get('active_url', 'local')})",
+                        "label": TOR_SOURCE_LABEL,
+                        "status": svc["status"],
+                        "discovered_urls": svc.get("images", 0),
+                        "detail": svc.get("reason") or (TOR_FALLBACK_BANNER if svc.get("local_fallback") else "Tor SOCKS5h"),
+                    })
+            else:
+                source_status_rows.append({
+                    "source": "onion_lab",
+                    "label": TOR_SOURCE_LABEL,
+                    "status": "inaccessible",
+                    "discovered_urls": 0,
+                    "detail": disc_tor.get("reason", "Onion Lab not running"),
+                })
+                extra_candidates.append({
+                    "rel": "onion_lab/not_started",
+                    "source_category": "onion_lab",
+                    "source_label": TOR_SOURCE_LABEL,
+                    "simulated": True,
+                    "is_remote": True,
+                    "fetch_kind": "inaccessible_precheck",
+                    "ref_type": "url",
+                    "source_ref": "onion_lab://not_started",
+                    "precheck_reason": disc_tor.get("reason", "Onion Lab not started"),
+                })
+            extra_candidates.extend(disc_tor["candidates"])
+
+        try:
+            scan_selected = select_candidates(
+                sources,
+                "general" if mode.startswith("General") else "custom",
+                cats,
+                files,
+                extra_candidates=extra_candidates,
+            )
+        except ScanSelectionError as exc:
+            st.error(str(exc))
+            return
+
         scan_cats = sorted({s["source_category"] for s in scan_selected})
         scan_id = str(uuid.uuid4())
         append_event(
@@ -420,6 +605,8 @@ def render_scan_section(user: dict) -> None:
                 extra_json_path.unlink(missing_ok=True)
 
         res["scan_id"] = scan_id
+        res["source_status_rows"] = source_status_rows
+        res["onion_banner"] = onion_banner
         t = res["summary"]["total"]
         ev = res.get("evaluation") or {}
         append_event(
@@ -448,7 +635,7 @@ def render_scan_section(user: dict) -> None:
 def main() -> None:
     init_db()
     render_environment_banners()
-    st.header("Scan SIMULATED sources")
+    st.header("Scan SIMULATED & Optional Live / Self-Hosted Sources")
     user = render_auth_gate()
     if user is None:
         st.info("Please sign in above to scan.")
