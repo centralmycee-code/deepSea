@@ -1,0 +1,99 @@
+{
+  "source_category": "social_media",
+  "simulated": true,
+  "label": "SIMULATED",
+  "generator": "deepguard.corpora",
+  "seed": 1337,
+  "items": [
+    {
+      "file": "img_00.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/588853",
+      "collected_at": "2026-11-08T09:00:00+00:00",
+      "sha256": "a82490e7c31eca7cc6e783ebcae7246a44a717a79c9ac2cc2c03cd079ea8dbb9",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_01.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/582261",
+      "collected_at": "2026-11-09T02:00:00+00:00",
+      "sha256": "ab1143d83b12782804469e927b4bd34097db7918caf65125d8acf3f4f4aecf7e",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_02.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/098266",
+      "collected_at": "2026-11-10T20:00:00+00:00",
+      "sha256": "5c83c4a5aabe33489ac3a376e690d0b80fbad64053821b43b01223f899ae8e08",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_03.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/940295",
+      "collected_at": "2026-11-11T02:00:00+00:00",
+      "sha256": "7aeddd238d663fc23e644b213311f6bddd65cadef00d6a992448f4e1a3ded56d",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_04.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/657540",
+      "collected_at": "2026-11-12T05:00:00+00:00",
+      "sha256": "6d6913b08af8100fe2d806f1f29b400407060e44a572d5f83fdc65e2e19ebbe3",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_05.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/435175",
+      "collected_at": "2026-11-13T18:00:00+00:00",
+      "sha256": "5f8169a6e7e60eaa31167e95126ead3af71f9016863d5782d551526f982a4bdc",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_06.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/458477",
+      "collected_at": "2026-11-14T23:00:00+00:00",
+      "sha256": "775037a8510d97056cc182412d927213014b2f585d6f175468e3df9ad85c0dfb",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_07.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/553433",
+      "collected_at": "2026-11-15T04:00:00+00:00",
+      "sha256": "babe5370ba4df4f6ff6891436863ca8e11230783a5ac611e9eef9cfd54163c18",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_08.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/729896",
+      "collected_at": "2026-11-16T03:00:00+00:00",
+      "sha256": "a0751af257be4cbf759a706c591bbd12a43f331f84d41206e3b074a056dd8fbb",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_09.png",
+      "source_category": "social_media",
+      "url": "https://simulated-social.example/post/681371",
+      "collected_at": "2026-11-17T18:00:00+00:00",
+      "sha256": "17c467f3563bf92c091c09e7d2c4a61bc96b075cb73b86b023072e4eb2fa3f09",
+      "simulated": true,
+      "label": "SIMULATED"
+    }
+  ]
+}

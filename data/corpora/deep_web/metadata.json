@@ -1,0 +1,99 @@
+{
+  "source_category": "deep_web",
+  "simulated": true,
+  "label": "SIMULATED",
+  "generator": "deepguard.corpora",
+  "seed": 1337,
+  "items": [
+    {
+      "file": "img_00.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-228545",
+      "collected_at": "2026-11-15T05:00:00+00:00",
+      "sha256": "b85ebd1a0d540d9604f39e37142d0739700042c8c97395a55bb328d311bf63c8",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_01.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-53568",
+      "collected_at": "2026-11-16T16:00:00+00:00",
+      "sha256": "544cf3be8ddac7e51e1ebb17c6105ab75a04c728b6613278fd7d2e1f0dad9f3b",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_02.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-309071",
+      "collected_at": "2026-11-17T02:00:00+00:00",
+      "sha256": "e08fe0523f41efaee6c4d1b0f5c3f2c16bfb4f9d1de1998ee792b5216426a82f",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_03.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-334933",
+      "collected_at": "2026-11-18T06:00:00+00:00",
+      "sha256": "9a59239842941b28725248b920d1c312cd7f430a47bd88f0f8aa19252be13158",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_04.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-217477",
+      "collected_at": "2026-11-19T23:00:00+00:00",
+      "sha256": "c3539f90419d4914d1f743ae580c3316fdeade1ad73ea02db8fa3577fb6feb4a",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_05.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-889981",
+      "collected_at": "2026-11-20T19:00:00+00:00",
+      "sha256": "d98e17020439f57d86bc0897c444311e01c3444dd1d87f87bff17eca3a5de010",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_06.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-2905",
+      "collected_at": "2026-11-21T09:00:00+00:00",
+      "sha256": "71689e0b2488289134c065765f8e494e641ec8ea8997e05a05c59d4db025b970",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_07.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-973440",
+      "collected_at": "2026-11-22T10:00:00+00:00",
+      "sha256": "8e0579c396b136021dd013b0614e702b791e196e92538b16b7032161de58a935",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_08.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-19795",
+      "collected_at": "2026-11-23T06:00:00+00:00",
+      "sha256": "70fdb4ac0e7fcad0921e95240e4a2705a4cbc50d8407a8f650e511e8228149ff",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_09.png",
+      "source_category": "deep_web",
+      "dataset_id": "SIM-DEEP-FORUM-384886",
+      "collected_at": "2026-11-24T02:00:00+00:00",
+      "sha256": "e0d7aaf9ee7fe7bb8828a713b4c080421db9584a567df92f457c86023b8b637b",
+      "simulated": true,
+      "label": "SIMULATED"
+    }
+  ]
+}

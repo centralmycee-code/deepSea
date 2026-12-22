@@ -1,0 +1,99 @@
+{
+  "source_category": "surface_web",
+  "simulated": true,
+  "label": "SIMULATED",
+  "generator": "deepguard.corpora",
+  "seed": 1337,
+  "items": [
+    {
+      "file": "img_00.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/93526",
+      "collected_at": "2026-11-01T17:00:00+00:00",
+      "sha256": "654c501ddcef31acd84d33834a12e8618a04ea29bafb18ce9f5b4cbbfa531200",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_01.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/488319",
+      "collected_at": "2026-11-02T14:00:00+00:00",
+      "sha256": "d7c7da59f2c38d080c2a3723dc2f631b1d1a8c8e66aa01dc10f55c226c9b66ba",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_02.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/928537",
+      "collected_at": "2026-11-03T20:00:00+00:00",
+      "sha256": "258a5c6d49b914fdd561fa50753a89538df40d9d81de1fac382c3eca24a67a0a",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_03.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/213446",
+      "collected_at": "2026-11-04T18:00:00+00:00",
+      "sha256": "a57499ce84c0d0b6f237387ad5169e05255b58ee1f53522b6fd291f69f5b8401",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_04.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/177352",
+      "collected_at": "2026-11-05T23:00:00+00:00",
+      "sha256": "dd49b10ae3f7e77a4c0d10b53c561671dd65c8c1df96ba02703611509f38b599",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_05.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/65177",
+      "collected_at": "2026-11-06T05:00:00+00:00",
+      "sha256": "1b25c628410a85174042dd0d0f2a7c1c9eb5eaaaed2c2114be8e79637da2edb3",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_06.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/788343",
+      "collected_at": "2026-11-07T03:00:00+00:00",
+      "sha256": "74752c26a5ab236bf28bb604d8c45570fea9968a5603a1ee2692771ad667e302",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_07.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/824332",
+      "collected_at": "2026-11-08T10:00:00+00:00",
+      "sha256": "5e8217bf6d4812cdf4a723c3e6d43650bffe890a79d1f5ecfb36a6b6d357b6b9",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_08.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/589628",
+      "collected_at": "2026-11-09T22:00:00+00:00",
+      "sha256": "87522209acd065695d49c27a0fe0910562da063f16db98579a7fd5ea1ac5900a",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_09.png",
+      "source_category": "surface_web",
+      "url": "https://simulated.example.com/gallery/205797",
+      "collected_at": "2026-11-10T16:00:00+00:00",
+      "sha256": "6f69db2efd458f4881ec3684a11aa3d5ffe94d5ec572ca48f26ea32602af27b2",
+      "simulated": true,
+      "label": "SIMULATED"
+    }
+  ]
+}

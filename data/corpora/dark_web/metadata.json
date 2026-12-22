@@ -1,0 +1,99 @@
+{
+  "source_category": "dark_web",
+  "simulated": true,
+  "label": "SIMULATED",
+  "generator": "deepguard.corpora",
+  "seed": 1337,
+  "items": [
+    {
+      "file": "img_00.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-571897",
+      "collected_at": "2026-11-22T05:00:00+00:00",
+      "sha256": "ce56bfb7c8d96a450cb3ce44fc34dba9dbbf7d014d1f6d0ab02c8c3d7d567db9",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_01.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-987892",
+      "collected_at": "2026-11-23T17:00:00+00:00",
+      "sha256": "de75e7a015e3b7eaffb8123f8fe5441a9acc715d1cc1c3a2e1949274f110d51d",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_02.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-98415",
+      "collected_at": "2026-11-24T17:00:00+00:00",
+      "sha256": "fbb6660c7a21c855cb3bac72a9c0bffae85403064a57359914f85a698274c95d",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_03.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-422534",
+      "collected_at": "2026-11-25T07:00:00+00:00",
+      "sha256": "86c386bb8a159c05d3d265fe02a86ccdf45e25e302954b4988954f36cd833115",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_04.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-303077",
+      "collected_at": "2026-11-26T04:00:00+00:00",
+      "sha256": "9f28224aaa400182748e1c2bc240f8e2c4eb88cfcc5b18db15ebf3c3c7a6b40d",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_05.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-419914",
+      "collected_at": "2026-11-27T18:00:00+00:00",
+      "sha256": "c1ec8efc90aa5f15f48d3bae86401d72d611a04e5c9df4affb0581e7f7fd90ae",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_06.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-241968",
+      "collected_at": "2026-11-28T07:00:00+00:00",
+      "sha256": "bc587e59c99ecfe9f4cecca5c1ab114aec3d49d199ebfdd8aa06e5e2890cea65",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_07.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-893148",
+      "collected_at": "2026-11-29T23:00:00+00:00",
+      "sha256": "c24c280e2c71a6b531179f72fb94b5d3d3ac4d30ce35c340deb2f768b800802f",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_08.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-984776",
+      "collected_at": "2026-11-30T17:00:00+00:00",
+      "sha256": "42a1f0bf90404d9f048951fe9ab2d9a7070db1d21f8ba22200e08f6fddf027b0",
+      "simulated": true,
+      "label": "SIMULATED"
+    },
+    {
+      "file": "img_09.png",
+      "source_category": "dark_web",
+      "dataset_id": "SIM-ONION-DUMP-947460",
+      "collected_at": "2026-12-01T14:00:00+00:00",
+      "sha256": "715e2175ff6fd2df2408805f3930bf26cfa9bb37b4aef1719ab90198cb0c4d42",
+      "simulated": true,
+      "label": "SIMULATED"
+    }
+  ]
+}
