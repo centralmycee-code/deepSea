@@ -41,3 +41,48 @@ def test_custom_scan_validation(tmp_path: Path) -> None:
         select_candidates(sources, "custom", ["not_a_category"], [])
     chosen = select_candidates(sources, "custom", ["deep_web"], ["surface_web/img_00.png"])
     assert {s["source_category"] for s in chosen} == {"deep_web", "surface_web"}
+
+
+def test_remote_url_scatter_separate_io_timing(tmp_path: Path) -> None:
+    seed_demo(tmp_path)
+    qraw = (tmp_path / "query" / "query.png").read_bytes()
+    qfp = fingerprint_bytes(qraw)
+    remote_cands = [
+        {
+            "rel": "live_openverse/ov_exact",
+            "source_category": "live_openverse",
+            "source_label": "LIVE (public licensed images)",
+            "simulated": False,
+            "is_remote": True,
+            "fetch_kind": "openverse",
+            "fetch_url": "https://api.openverse.org/thumb/1",
+            "ref_type": "url",
+            "source_ref": "https://example.org/photo/1",
+            "collected_at": "2026-12-22T00:00:00+00:00",
+        },
+        {
+            "rel": "live_openverse/ov_down",
+            "source_category": "live_openverse",
+            "source_label": "LIVE (public licensed images)",
+            "simulated": False,
+            "is_remote": True,
+            "fetch_kind": "openverse",
+            "fetch_url": "https://api.openverse.org/thumb/down",
+            "ref_type": "url",
+            "source_ref": "https://example.org/photo/down",
+            "collected_at": "2026-12-22T00:00:00+00:00",
+        },
+    ]
+
+    def _fake_fetcher(task: dict) -> dict:
+        if task["u"].endswith("/1"):
+            return {"ok": True, "sha256": qfp["sha256"], "phash64": qfp["phash64"]}
+        return {"ok": False, "reason": "HTTP 503"}
+
+    res = run_search(qfp, remote_cands, tmp_path, remote_fetcher=_fake_fetcher)
+    assert res["timing"]["remote_url_items_processed"] == 2
+    assert res["timing"]["local_items_processed"] == 0
+    assert res["timing"]["max_remote_io_s"] >= 0.0
+    by_rel = {r["rel"]: r for r in res["results"]}
+    assert by_rel["live_openverse/ov_exact"]["status"] == "match"
+    assert by_rel["live_openverse/ov_down"]["status"] == "inaccessible"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -90,7 +91,12 @@ def run_detection_on_matches(user: dict, scan_id: str, res: dict, det_threshold:
     det_inputs = []
     for r in qualifying:
         img_path = CORPORA_DIR / r["rel"]
-        raw_bytes = img_path.read_bytes() if img_path.exists() else b""
+        if img_path.exists():
+            raw_bytes = img_path.read_bytes()
+        elif r.get("thumbnail_b64_jpeg"):
+            raw_bytes = base64.b64decode(r["thumbnail_b64_jpeg"])
+        else:
+            raw_bytes = b""
         det_inputs.append({"id": r["rel"], "bytes": raw_bytes})
 
     det_out = detect_images(det_inputs, threshold=det_threshold)
@@ -161,6 +167,13 @@ def render_result(res: dict) -> None:
     c2.metric("Matches", t["match"])
     c3.metric("No match", t["no_match"])
     c4.metric("Inaccessible", t["inaccessible"])
+    tm = res.get("timing")
+    if tm:
+        st.caption(
+            f"Worker timing breakdown — Local corpus compute (max rank): `{tm['max_local_compute_s']:.4f} s` "
+            f"(`{tm['local_items_processed']}` items) | I/O-bound remote URL fetch+fingerprint (max rank): "
+            f"`{tm['max_remote_io_s']:.4f} s` (`{tm['remote_url_items_processed']}` URLs)"
+        )
 
     det = res.get("detection")
     if det:
@@ -199,9 +212,9 @@ def render_result(res: dict) -> None:
         else:
             st.caption("No qualifying matches reached the scan threshold, so 0 images were sent to the detector.")
 
-    st.write("**Per-source status** (SIMULATED sources)")
+    st.write("**Per-source status**")
     st.dataframe(
-        [{"source_label": "SIMULATED", "source_category": k, **v} for k, v in res["summary"]["by_category"].items()],
+        [{"source_category": k, **v} for k, v in res["summary"]["by_category"].items()],
         width="stretch",
         hide_index=True,
     )
@@ -230,6 +243,7 @@ def render_result(res: dict) -> None:
 
     cols = [
         "status",
+        "source_label",
         "similarity",
         "exact_sha256",
         "deepfake_likelihood_pct",
@@ -247,7 +261,7 @@ def render_result(res: dict) -> None:
         "sha256",
         "reason",
     ]
-    st.write("**All candidates** (SIMULATED)")
+    st.write("**All candidates**")
     st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], width="stretch", hide_index=True)
 
 
@@ -266,6 +280,20 @@ def render_scan_section(user: dict) -> None:
 
     mode = st.radio("Scan type", ("General Scan (all 4 categories)", "Custom Scan"), horizontal=True)
     cats, files = [], []
+    include_live_general = False
+    openverse_kw = ""
+    openverse_limit = 10
+    if mode.startswith("General"):
+        include_live_general = st.checkbox(
+            "Also include LIVE Openverse public-licensed image search (optional; keywords only, no image upload)",
+            value=False,
+        )
+        if include_live_general:
+            c_kw, c_lim = st.columns([3, 1])
+            with c_kw:
+                openverse_kw = st.text_input("Openverse search keywords", value="abstract geometric pattern")
+            with c_lim:
+                openverse_limit = int(st.number_input("Max Openverse thumbnails (<=30)", 1, 30, 10))
     if mode.startswith("Custom"):
         cats = st.multiselect("Categories", CATEGORIES)
         by_rel = {f"{s['rel']} — {s['source_ref']}": s["rel"] for s in sources}
@@ -310,6 +338,35 @@ def render_scan_section(user: dict) -> None:
         st.write(f"**Unavailable (demo):** `{inaccessible[0]}`")
 
     if st.button("Run scan", type="primary", disabled=query_fp is None):
+        extra_candidates: list[dict] = []
+        if include_live_general:
+            from deepguard.sources.live_openverse import OPENVERSE_LABEL, discover_openverse_candidates
+
+            disc = discover_openverse_candidates(openverse_kw, page_size=openverse_limit)
+            if disc["status"] == "ok":
+                extra_candidates.extend(disc["candidates"])
+            else:
+                st.warning(f"{OPENVERSE_LABEL}: {disc['reason']}")
+                extra_candidates.append({
+                    "rel": "live_openverse/discovery_inaccessible",
+                    "source_category": "live_openverse",
+                    "source_label": OPENVERSE_LABEL,
+                    "simulated": False,
+                    "is_remote": True,
+                    "fetch_kind": "inaccessible_precheck",
+                    "ref_type": "url",
+                    "source_ref": "https://api.openverse.org/v1/images/",
+                    "precheck_reason": disc["reason"],
+                })
+
+        scan_selected = select_candidates(
+            sources,
+            "general" if mode.startswith("General") else "custom",
+            cats,
+            files,
+            extra_candidates=extra_candidates,
+        )
+        scan_cats = sorted({s["source_category"] for s in scan_selected})
         scan_id = str(uuid.uuid4())
         append_event(
             user["username"],
@@ -318,12 +375,13 @@ def render_scan_section(user: dict) -> None:
                 "scan_id": scan_id,
                 "mode": "general" if mode.startswith("General") else "custom",
                 "query_sha256": query_fp["sha256"],
-                "categories": sel_cats,
-                "n_sources": len(selected),
+                "categories": scan_cats,
+                "n_sources": len(scan_selected),
                 "inaccessible": inaccessible,
                 "ranks": int(n_ranks),
             },
         )
+        extra_json_path: Path | None = None
         try:
             if launcher:
                 args = [
@@ -334,6 +392,10 @@ def render_scan_section(user: dict) -> None:
                     "--inaccessible",
                     ",".join(inaccessible),
                 ]
+                if extra_candidates:
+                    extra_json_path = Path(tempfile.mkdtemp()) / "extra_candidates.json"
+                    extra_json_path.write_text(json.dumps(extra_candidates), encoding="utf-8")
+                    args += ["--extra-candidates-json", str(extra_json_path)]
                 if mode.startswith("Custom"):
                     args += ["--mode", "custom", "--categories", ",".join(cats), "--files", ",".join(files)]
                 with st.spinner(f"Running MPI scan on {n_ranks} ranks..."):
@@ -342,7 +404,7 @@ def render_scan_section(user: dict) -> None:
                 bar = st.progress(0.0, text="Scanning...")
                 res = run_search(
                     query_fp,
-                    selected,
+                    scan_selected,
                     CORPORA_DIR,
                     inaccessible,
                     progress=lambda i, n: bar.progress(i / n, text=f"Scanned {i}/{n}"),
@@ -353,6 +415,9 @@ def render_scan_section(user: dict) -> None:
             append_event(user["username"], "scan_finish", {"scan_id": scan_id, "status": "error"})
             st.error(f"Scan failed: {exc}")
             return
+        finally:
+            if extra_json_path is not None:
+                extra_json_path.unlink(missing_ok=True)
 
         res["scan_id"] = scan_id
         t = res["summary"]["total"]
