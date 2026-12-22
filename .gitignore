@@ -72,6 +72,9 @@ data/precomputed/*
 !data/corpora/**
 # Optional consented/licensed face evaluation samples (never commit)
 data/eval_samples/
+# Self-hosted onion lab runtime files, hidden service keys, torrc, allowlist (never commit)
+data/dark_web_lab/
+onion_lab/runtime/
 outputs/
 runs/
 # Local benchmark output (commit Colab results deliberately with git add -f)
