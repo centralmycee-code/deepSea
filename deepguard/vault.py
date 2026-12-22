@@ -13,6 +13,7 @@ import imagehash
 from cryptography.fernet import Fernet
 from PIL import Image, UnidentifiedImageError
 
+from deepguard.audit import append_event, username_for
 from deepguard.db import get_connection, init_db
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -137,6 +138,14 @@ def add_vault_image(
             ),
         )
 
+    append_event(
+        username_for(user_id, db_path),
+        "upload",
+        {"user_id": user_id, "image_id": image_id, "sha256": sha256,
+         "phash64": phash64, "size_bytes": len(raw_bytes)},
+        db_path=db_path,
+    )
+
     return {
         "image_id": image_id,
         "user_id": user_id,
@@ -197,8 +206,20 @@ def delete_vault_image(
     """Delete a vault image and its metadata if owned by user_id."""
     init_db(db_path)
     with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT sha256 FROM vault_images WHERE image_id = ? AND user_id = ?;",
+            (image_id, user_id),
+        ).fetchone()
         cur = conn.execute(
             "DELETE FROM vault_images WHERE image_id = ? AND user_id = ?;",
             (image_id, user_id),
         )
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+    if deleted:
+        append_event(
+            username_for(user_id, db_path),
+            "delete",
+            {"user_id": user_id, "image_id": image_id, "sha256": row["sha256"] if row else None},
+            db_path=db_path,
+        )
+    return deleted

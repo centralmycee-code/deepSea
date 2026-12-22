@@ -47,5 +47,15 @@ def init_db(db_path: Path | str | None = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_vault_user
                 ON vault_images (user_id, uploaded_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY,
+                ts_utc TEXT NOT NULL,
+                user TEXT NOT NULL,
+                event TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                curr_hash TEXT NOT NULL
+            );
             """
         )

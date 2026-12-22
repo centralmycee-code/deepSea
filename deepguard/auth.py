@@ -10,6 +10,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from deepguard.audit import append_event
 from deepguard.db import get_connection, init_db
 
 _PBKDF2_ITERATIONS = 120_000
@@ -56,6 +57,10 @@ def register_user(
             """,
             (clean_user, pw_hash, salt, created_at),
         )
+        new_id = conn.execute(
+            "SELECT id FROM users WHERE username = ?;", (clean_user,)
+        ).fetchone()["id"]
+    append_event(clean_user, "register", {"user_id": new_id}, db_path=db_path)
     return True, "Account created. You can now sign in."
 
 
@@ -73,11 +78,15 @@ def authenticate_user(
             (clean_user,),
         ).fetchone()
     if row is None:
+        append_event(clean_user, "login_failed", {"reason": "unknown_user"}, db_path=db_path)
         return None
 
     candidate_hash = _hash_password(password, row["salt"])
     if not hmac.compare_digest(candidate_hash, row["password_hash"]):
+        append_event(clean_user, "login_failed", {"user_id": row["id"], "reason": "bad_password"}, db_path=db_path)
         return None
+
+    append_event(row["username"], "login", {"user_id": row["id"]}, db_path=db_path)
 
     return {
         "id": row["id"],
