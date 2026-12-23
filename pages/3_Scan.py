@@ -14,12 +14,19 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from cryptography.fernet import InvalidToken
 import streamlit as st
 
 from deepguard.audit import append_event
 from deepguard.auth import render_auth_gate
 from deepguard.corpora import CATEGORIES, CORPORA_DIR
 from deepguard.db import init_db
+from deepguard.vault import (
+    MISSING_FERNET_KEY_MSG,
+    VaultKeyMissingError,
+    get_fernet,
+    has_fernet_key,
+)
 from deepguard.sources.authorized_url import (
     AUTHORIZED_URL_LABEL,
     AuthorizationRequiredError,
@@ -102,7 +109,11 @@ def get_query(user: dict) -> dict:
         }
         chosen = by_lbl[st.selectbox("Vault photo", list(by_lbl))]
         image_id = chosen["image_id"]
-        raw = get_vault_image_bytes(user["id"], image_id)
+        try:
+            raw = get_vault_image_bytes(user["id"], image_id)
+        except (VaultKeyMissingError, InvalidToken) as exc:
+            st.error(f"Cannot decrypt Vault image: {exc}")
+            return {"fp": None, "label": "vault", "raw": None, "image_id": image_id, "vault_image_id": image_id, "is_public_test_image": False}
         with c_prev:
             if raw:
                 st.image(raw, width=78)
@@ -306,7 +317,7 @@ def render_result(res: dict) -> None:
             if r.get("qualifies") and r.get("status") == "match"
         ]
         if qualifying_rows:
-            st.dataframe(qualifying_rows, width="stretch", hide_index=True)
+            st.dataframe(qualifying_rows, use_container_width=True, hide_index=True)
         else:
             st.caption("0 qualifying matches in this run.")
 
@@ -326,21 +337,21 @@ def render_result(res: dict) -> None:
             "rank",
             "reason",
         ]
-        st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], width="stretch", hide_index=True)
+        st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], use_container_width=True, hide_index=True)
 
     with tab_sources:
         if res.get("onion_banner"):
             st.caption(f"Note: {res['onion_banner']}")
         _render_sources_table(res)
         if res.get("source_status_rows"):
-            st.dataframe(res["source_status_rows"], width="stretch", hide_index=True)
+            st.dataframe(res["source_status_rows"], use_container_width=True, hide_index=True)
         tm = res.get("timing")
         if tm:
             st.caption(
                 f"Local compute (max rank): `{tm['max_local_compute_s']:.4f} s` · "
                 f"Remote URL I/O (max rank): `{tm['max_remote_io_s']:.4f} s`"
             )
-        st.dataframe(res["per_rank"], width="stretch", hide_index=True)
+        st.dataframe(res["per_rank"], use_container_width=True, hide_index=True)
 
     with tab_acc:
         ev = res.get("evaluation")
@@ -375,6 +386,9 @@ def main() -> None:
         "Search simulated or live sources in parallel and score visual matches for manipulation.",
         badge_html=status_badge("SIMULATED", "simulated"),
     )
+
+    if not has_fernet_key():
+        st.error(MISSING_FERNET_KEY_MSG)
 
     sources = load_sources()
     cats: list[str] = []
@@ -484,6 +498,11 @@ def main() -> None:
     stepper_placeholder = st.empty()
 
     if run_clicked and qinfo["fp"] is not None:
+        try:
+            get_fernet()
+        except VaultKeyMissingError as exc:
+            st.error(str(exc))
+            return
         query_fp = qinfo["fp"]
         has_ext = use_openverse or use_wikimedia or use_reverse or use_auth_url or use_onion_lab
         if mode.startswith("Custom") and not cats and not files and not has_ext:

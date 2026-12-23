@@ -39,7 +39,7 @@ def main() -> None:
     records = list_records()
     st.dataframe(
         records,
-        width="stretch",
+        use_container_width=True,
         hide_index=True,
         column_config={
             "id": st.column_config.NumberColumn("ID", help="Sequential ledger ID starting at 1 (GENESIS)."),

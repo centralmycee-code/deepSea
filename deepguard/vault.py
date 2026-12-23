@@ -20,37 +20,64 @@ ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_FORMATS = {"PNG", "JPEG", "WEBP"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 
-_FALLBACK_FERNET_KEY: bytes | None = None
+MISSING_FERNET_KEY_MSG = (
+    "FERNET_KEY is not configured. Set FERNET_KEY in .streamlit/secrets.toml "
+    "(or DEEPGUARD_FERNET_KEY in your environment) before uploading or running scans."
+)
 
 
 class VaultValidationError(ValueError):
     """Raised when an uploaded image fails type or size validation."""
 
 
-def get_fernet(fernet_key: str | bytes | None = None) -> Fernet:
-    """Return a Fernet cipher using explicit key, env var, st.secrets, or ephemeral fallback."""
-    global _FALLBACK_FERNET_KEY
+class VaultKeyMissingError(RuntimeError):
+    """Raised when no valid FERNET_KEY is configured (ephemeral fallback keys are forbidden)."""
 
+
+def _resolve_raw_fernet_key(fernet_key: str | bytes | None = None) -> bytes | None:
     if fernet_key is not None:
-        key_bytes = fernet_key.encode("utf-8") if isinstance(fernet_key, str) else fernet_key
-        return Fernet(key_bytes)
+        raw = fernet_key.strip() if isinstance(fernet_key, str) else bytes(fernet_key).strip()
+        if raw:
+            return raw.encode("utf-8") if isinstance(raw, str) else raw
 
-    env_key = os.environ.get("DEEPGUARD_FERNET_KEY")
-    if env_key:
-        return Fernet(env_key.encode("utf-8"))
+    for env_name in ("DEEPGUARD_FERNET_KEY", "FERNET_KEY"):
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            return env_val.encode("utf-8")
 
     try:
         import streamlit as st
 
-        secret_key = st.secrets.get("FERNET_KEY")
-        if secret_key:
-            return Fernet(str(secret_key).encode("utf-8"))
+        for sec_name in ("FERNET_KEY", "DEEPGUARD_FERNET_KEY"):
+            sec_val = str(st.secrets.get(sec_name, "")).strip()
+            if sec_val:
+                return sec_val.encode("utf-8")
     except Exception:
         pass
 
-    if _FALLBACK_FERNET_KEY is None:
-        _FALLBACK_FERNET_KEY = Fernet.generate_key()
-    return Fernet(_FALLBACK_FERNET_KEY)
+    return None
+
+
+def get_fernet(fernet_key: str | bytes | None = None) -> Fernet:
+    """Return a Fernet cipher from explicit key, env var, or st.secrets; error if unconfigured."""
+    key_bytes = _resolve_raw_fernet_key(fernet_key)
+    if not key_bytes:
+        raise VaultKeyMissingError(MISSING_FERNET_KEY_MSG)
+    try:
+        return Fernet(key_bytes)
+    except (ValueError, TypeError) as exc:
+        raise VaultKeyMissingError(
+            "Configured FERNET_KEY is invalid (must be a 32-byte url-safe base64 Fernet key)."
+        ) from exc
+
+
+def has_fernet_key(fernet_key: str | bytes | None = None) -> bool:
+    """Return True iff a valid FERNET_KEY is configured."""
+    try:
+        get_fernet(fernet_key)
+        return True
+    except VaultKeyMissingError:
+        return False
 
 
 def validate_image_file(filename: str, raw_bytes: bytes) -> str:

@@ -11,6 +11,7 @@ from deepguard.auth import render_auth_gate
 from deepguard.corpora import CORPORA_DIR
 from deepguard.db import init_db
 from deepguard.detector_cuda import detect_images
+from deepguard.vault import MISSING_FERNET_KEY_MSG, VaultKeyMissingError, get_fernet, has_fernet_key
 from deepguard.forensics import (
     build_evidence_package,
     get_nccia_complaint_url,
@@ -126,7 +127,14 @@ def main() -> None:
 
     scan = st.session_state.get("last_scan")
     if scan is None:
+        if not has_fernet_key():
+            st.error(MISSING_FERNET_KEY_MSG)
         if st.button("Load Seeded Demo Scan (SIMULATED)", type="primary"):
+            try:
+                get_fernet()
+            except VaultKeyMissingError as exc:
+                st.error(str(exc))
+                return
             st.session_state["last_scan"] = _quick_default_scan(user)
             st.rerun()
         return
@@ -218,7 +226,7 @@ def main() -> None:
         if pkg_bundle:
             summary = pkg_bundle["summary"]
             with st.expander(f"Package manifest ({len(summary['manifest']['files'])} files, SHA-256 `{summary['package_sha256'][:16]}...`)", expanded=False):
-                st.dataframe(summary["manifest"]["files"], width="stretch", hide_index=True)
+                st.dataframe(summary["manifest"]["files"], use_container_width=True, hide_index=True)
 
         if pkg_bundle and st.session_state.get("nccia_review_open"):
             summary = pkg_bundle["summary"]
@@ -230,7 +238,7 @@ def main() -> None:
                 "SIMULATED submission only; nothing is transmitted over the network.",
                 unsafe_allow_html=True,
             )
-            st.dataframe(summary["manifest"]["files"], width="stretch", hide_index=True)
+            st.dataframe(summary["manifest"]["files"], use_container_width=True, hide_index=True)
             st.markdown(
                 f"Official NCCIA Portal: [{nccia_url}]({nccia_url})"
                 + (" *(placeholder — TODO: verify official URL)*" if is_placeholder else "")

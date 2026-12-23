@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from cryptography.fernet import InvalidToken
 import streamlit as st
 
 from deepguard.auth import render_auth_gate
 from deepguard.db import init_db
 from deepguard.theme import explainer, hero, inject_theme
 from deepguard.vault import (
+    MISSING_FERNET_KEY_MSG,
+    VaultKeyMissingError,
     VaultValidationError,
     add_vault_image,
     delete_vault_image,
+    get_fernet,
     get_vault_image_bytes,
+    has_fernet_key,
     list_vault_images,
     set_vault_image_public_test_mark,
 )
@@ -32,6 +37,10 @@ def main() -> None:
         "Encrypt reference photos per account and generate fingerprints for look-alike detection.",
     )
 
+    key_ready = has_fernet_key()
+    if not key_ready:
+        st.error(MISSING_FERNET_KEY_MSG)
+
     with st.container(border=True):
         uploaded_files = st.file_uploader(
             "Upload images (PNG, JPG, JPEG, WEBP — max 10 MB each)",
@@ -45,14 +54,19 @@ def main() -> None:
             help="Required only if you opt into external reverse-image search on the Scan page.",
         )
         if uploaded_files and st.button("Encrypt & Store in Vault", type="primary"):
-            for f in uploaded_files:
-                try:
-                    rec = add_vault_image(
-                        user["id"], f.name, f.getvalue(), is_public_test_image=mark_public_test
-                    )
-                    st.success(f"Stored **{rec['filename']}** (`{rec['image_id'][:8]}...`).")
-                except VaultValidationError as exc:
-                    st.error(f"{f.name}: {exc}")
+            try:
+                get_fernet()
+            except VaultKeyMissingError as exc:
+                st.error(str(exc))
+            else:
+                for f in uploaded_files:
+                    try:
+                        rec = add_vault_image(
+                            user["id"], f.name, f.getvalue(), is_public_test_image=mark_public_test
+                        )
+                        st.success(f"Stored **{rec['filename']}** (`{rec['image_id'][:8]}...`).")
+                    except (VaultValidationError, VaultKeyMissingError) as exc:
+                        st.error(f"{f.name}: {exc}")
 
     items = list_vault_images(user["id"])
     st.subheader(f"Stored Images ({len(items)})")
@@ -65,7 +79,11 @@ def main() -> None:
             with st.expander(f"{item['filename']}  ·  {scope}  ·  {item['uploaded_at'][:19]} UTC", expanded=False):
                 col1, col2 = st.columns([1, 2.2])
                 with col1:
-                    raw = get_vault_image_bytes(user["id"], item["image_id"])
+                    try:
+                        raw = get_vault_image_bytes(user["id"], item["image_id"])
+                    except (VaultKeyMissingError, InvalidToken) as exc:
+                        raw = None
+                        st.error(f"Cannot decrypt image: {exc}")
                     if raw is not None:
                         st.image(raw, caption=item["filename"], width=190)
                 with col2:
