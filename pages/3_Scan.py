@@ -1,4 +1,4 @@
-"""Page 3: Seed SIMULATED demo data, run MPI search (SIMULATED + LIVE + self-hosted Onion Lab), and assess deepfakes."""
+"""Page 3: Seed SIMULATED demo data, run MPI search (SIMULATED + LIVE + Onion Lab), and assess deepfakes."""
 
 from __future__ import annotations
 
@@ -25,6 +25,13 @@ from deepguard.sources.authorized_url import (
     discover_authorized_url_candidates,
 )
 from deepguard.sources.live_openverse import OPENVERSE_LABEL, discover_openverse_candidates
+from deepguard.sources.live_wikimedia import WIKIMEDIA_LABEL, discover_wikimedia_candidates
+from deepguard.sources.reverse_image import (
+    REVERSE_IMAGE_LABEL,
+    ReverseImageConsentError,
+    discover_reverse_image_candidates,
+    resolve_reverse_image_provider,
+)
 from deepguard.ui import render_environment_banners
 from onion_lab.start_lab import (
     RUNTIME_STATE_FILE,
@@ -73,7 +80,8 @@ def run_via_subprocess(launcher: str, n: int, args: list[str]) -> dict:
     return res
 
 
-def get_query(user: dict) -> tuple[dict | None, str, bytes | None]:
+def get_query(user: dict) -> dict:
+    """Return query info: {fp, label, raw, image_id, vault_image_id, is_public_test_image}."""
     from deepguard.search_mpi import fingerprint_bytes
 
     choice = st.radio("Query image", QUERY_OPTIONS, horizontal=True)
@@ -83,18 +91,52 @@ def get_query(user: dict) -> tuple[dict | None, str, bytes | None]:
         items = list_vault_images(user["id"])
         if not items:
             st.warning("Your vault is empty. Upload an image on the Vault page first.")
-            return None, "vault", None
-        labels = {f"{i['filename']} ({i['image_id'][:8]})": i["image_id"] for i in items}
-        image_id = labels[st.selectbox("Vault image", list(labels))]
+            return {
+                "fp": None,
+                "label": "vault",
+                "raw": None,
+                "image_id": "none",
+                "vault_image_id": None,
+                "is_public_test_image": False,
+            }
+        by_label = {
+            f"{i['filename']} ({i['image_id'][:8]}) "
+            f"[{'public test' if i.get('is_public_test_image') else 'private'}]": i
+            for i in items
+        }
+        chosen = by_label[st.selectbox("Vault image", list(by_label))]
+        image_id = chosen["image_id"]
         raw = get_vault_image_bytes(user["id"], image_id)  # decrypted in memory only
-        return (fingerprint_bytes(raw) if raw else None), f"vault:{image_id}", raw
+        return {
+            "fp": fingerprint_bytes(raw) if raw else None,
+            "label": f"vault:{image_id}",
+            "raw": raw,
+            "image_id": image_id,
+            "vault_image_id": image_id,
+            "is_public_test_image": bool(chosen.get("is_public_test_image")),
+        }
+
     rel = "query/query.png" if choice == QUERY_OPTIONS[0] else "query/query_nomatch.png"
     path = CORPORA_DIR / rel
     if not path.exists():
         st.warning("Seeded queries not found. Click **Seed demo data** first.")
-        return None, rel, None
+        return {
+            "fp": None,
+            "label": rel,
+            "raw": None,
+            "image_id": rel,
+            "vault_image_id": None,
+            "is_public_test_image": False,
+        }
     raw = path.read_bytes()
-    return fingerprint_bytes(raw), rel, raw
+    return {
+        "fp": fingerprint_bytes(raw),
+        "label": rel,
+        "raw": raw,
+        "image_id": f"seeded:{rel}",
+        "vault_image_id": None,
+        "is_public_test_image": True,  # synthetic Pillow demo image (still requires consent checkbox!)
+    }
 
 
 def _onion_runtime_snapshot() -> dict:
@@ -307,6 +349,35 @@ def render_result(res: dict) -> None:
     st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], width="stretch", hide_index=True)
 
 
+def _render_reverse_image_controls(qinfo: dict, key_prefix: str) -> tuple[bool, bool, bool]:
+    """Render OFF-by-default reverse-image controls; return (enabled, marked_public_test, consent)."""
+    provider_name, api_key = resolve_reverse_image_provider()
+    use_rev = st.checkbox(f"`{REVERSE_IMAGE_LABEL}` (OFF by default)", value=False, key=f"{key_prefix}_rev")
+    key_status = f"provider=`{provider_name}`" if api_key else "no API key set -> reports `inaccessible`"
+    st.caption(f"Status: **OFF by default** ({key_status}; uploads consented test image to provider)")
+    if not use_rev:
+        return False, False, False
+
+    if qinfo["vault_image_id"] is not None and not qinfo["is_public_test_image"]:
+        st.error(
+            "This Vault image is PRIVATE and lacks the `'test image, safe to share publicly'` mark. "
+            "Open **1_Vault** to explicitly mark a test image before enabling reverse-image search."
+        )
+        return True, False, False
+
+    marked_public = st.checkbox(
+        "Confirm mark: 'test image, safe to share publicly' (never use private personal photos)",
+        value=False,
+        key=f"{key_prefix}_rev_mark",
+    )
+    consent = st.checkbox(
+        "I explicitly consent to sending this public test image to the configured reverse-image provider",
+        value=False,
+        key=f"{key_prefix}_rev_consent",
+    )
+    return True, marked_public, consent
+
+
 def render_scan_section(user: dict) -> None:
     from deepguard.search_mpi import ScanSelectionError, evaluate, load_sources, run_search, select_candidates
 
@@ -316,9 +387,10 @@ def render_scan_section(user: dict) -> None:
         st.info("No corpora found. Click **Seed demo data** first.")
         return
 
-    query_fp, query_label, raw = get_query(user)
-    if raw:
-        st.image(raw, caption=f"Query: {query_label}", width=160)
+    qinfo = get_query(user)
+    query_fp = qinfo["fp"]
+    if qinfo["raw"]:
+        st.image(qinfo["raw"], caption=f"Query: {qinfo['label']}", width=160)
 
     mode = st.radio("Scan type", ("General Scan (all 4 SIMULATED categories)", "Custom Scan"), horizontal=True)
     cats, files = [], []
@@ -326,6 +398,14 @@ def render_scan_section(user: dict) -> None:
     use_openverse = False
     openverse_kw = "abstract geometric pattern"
     openverse_limit = 10
+
+    use_wikimedia = False
+    wikimedia_kw = "abstract geometric pattern"
+    wikimedia_limit = 10
+
+    use_reverse = False
+    rev_marked_public = False
+    rev_consent = False
 
     use_auth_url = False
     auth_urls_text = ""
@@ -335,16 +415,22 @@ def render_scan_section(user: dict) -> None:
     onion_snap = _onion_runtime_snapshot()
 
     if mode.startswith("General"):
-        use_openverse = st.checkbox(
-            f"Optional: include `{OPENVERSE_LABEL}` (Openverse keyword search; no image upload)",
-            value=False,
-        )
-        if use_openverse:
-            c_kw, c_lim = st.columns([3, 1])
-            with c_kw:
-                openverse_kw = st.text_input("Openverse keywords", value=openverse_kw)
-            with c_lim:
-                openverse_limit = int(st.number_input("Max thumbnails (<=30)", 1, 30, 10))
+        st.markdown("**Optional Live Sources (OFF by default — SIMULATED offline scan runs by default)**")
+        g1, g2, g3 = st.columns(3)
+        with g1:
+            use_openverse = st.checkbox(f"`{OPENVERSE_LABEL}`", value=False, key="gen_ov")
+            st.caption("Keywords only; thumbnails in RAM.")
+            if use_openverse:
+                openverse_kw = st.text_input("Openverse keywords", value=openverse_kw, key="gen_ov_kw")
+                openverse_limit = int(st.number_input("Max Openverse (<=30)", 1, 30, 10, key="gen_ov_lim"))
+        with g2:
+            use_wikimedia = st.checkbox(f"`{WIKIMEDIA_LABEL}`", value=False, key="gen_wm")
+            st.caption("Keywords only; File namespace thumbnails in RAM.")
+            if use_wikimedia:
+                wikimedia_kw = st.text_input("Wikimedia keywords", value=wikimedia_kw, key="gen_wm_kw")
+                wikimedia_limit = int(st.number_input("Max Wikimedia (<=30)", 1, 30, 10, key="gen_wm_lim"))
+        with g3:
+            use_reverse, rev_marked_public, rev_consent = _render_reverse_image_controls(qinfo, "gen")
     else:
         st.markdown("**1. SIMULATED Local Corpora**")
         cats = st.multiselect("SIMULATED categories", CATEGORIES)
@@ -352,15 +438,26 @@ def render_scan_section(user: dict) -> None:
         files = [by_rel[x] for x in st.multiselect("Individual SIMULATED sources", list(by_rel))]
 
         st.markdown("**2. Live & Self-Hosted Onion Sources**")
-        c_ov, c_au, c_tor = st.columns(3)
-        with c_ov:
+        r1c1, r1c2, r1c3 = st.columns(3)
+        with r1c1:
             use_openverse = st.checkbox(f"`{OPENVERSE_LABEL}`", value=False, key="cust_ov")
-            st.caption("Status: **on-demand** (HTTPS GET `api.openverse.org`, keywords only, in-memory thumbnails)")
+            st.caption("Status: **on-demand** (`api.openverse.org`, keywords only, in-memory thumbnails)")
             if use_openverse:
-                openverse_kw = st.text_input("Keywords (no image leaves machine)", value=openverse_kw, key="cust_ov_kw")
+                openverse_kw = st.text_input("Openverse keywords", value=openverse_kw, key="cust_ov_kw")
                 openverse_limit = int(st.number_input("Page size (<=30)", 1, 30, 10, key="cust_ov_lim"))
 
-        with c_au:
+        with r1c2:
+            use_wikimedia = st.checkbox(f"`{WIKIMEDIA_LABEL}`", value=False, key="cust_wm")
+            st.caption("Status: **on-demand** (`commons.wikimedia.org`, keywords only, in-memory thumbnails)")
+            if use_wikimedia:
+                wikimedia_kw = st.text_input("Wikimedia keywords", value=wikimedia_kw, key="cust_wm_kw")
+                wikimedia_limit = int(st.number_input("Max results (<=30)", 1, 30, 10, key="cust_wm_lim"))
+
+        with r1c3:
+            use_reverse, rev_marked_public, rev_consent = _render_reverse_image_controls(qinfo, "cust")
+
+        r2c1, r2c2 = st.columns(2)
+        with r2c1:
             use_auth_url = st.checkbox(f"`{AUTHORIZED_URL_LABEL}`", value=False, key="cust_au")
             st.caption("Status: **requires ownership consent** (same-domain, robots.txt, DNS SSRF guard)")
             if use_auth_url:
@@ -375,12 +472,9 @@ def render_scan_section(user: dict) -> None:
                     key="cust_au_consent",
                 )
 
-        with c_tor:
+        with r2c2:
             use_onion_lab = st.checkbox(f"`{TOR_SOURCE_LABEL}`", value=False, key="cust_tor")
-            st.caption(
-                f"Runtime status: **{onion_snap['status']}** "
-                f"(mode: `{onion_snap['mode']}`)"
-            )
+            st.caption(f"Runtime status: **{onion_snap['status']}** (mode: `{onion_snap['mode']}`)")
             if onion_snap.get("banner"):
                 st.warning(onion_snap["banner"])
             with st.expander("Manage self-hosted Onion Lab (127.0.0.1 only)", expanded=False):
@@ -424,7 +518,7 @@ def render_scan_section(user: dict) -> None:
             "(same code path, single-process communicator)."
         )
 
-    has_external_tick = use_openverse or use_auth_url or use_onion_lab
+    has_external_tick = use_openverse or use_wikimedia or use_reverse or use_auth_url or use_onion_lab
     if mode.startswith("Custom") and not cats and not files and not has_external_tick:
         st.error("Custom scan: select at least one SIMULATED category, individual source, or live/onion source.")
         return
@@ -439,6 +533,10 @@ def render_scan_section(user: dict) -> None:
         active_labels.append(f"{len(local_preview)} SIMULATED corpus files")
     if use_openverse:
         active_labels.append(OPENVERSE_LABEL)
+    if use_wikimedia:
+        active_labels.append(WIKIMEDIA_LABEL)
+    if use_reverse:
+        active_labels.append(REVERSE_IMAGE_LABEL)
     if use_auth_url:
         active_labels.append(AUTHORIZED_URL_LABEL)
     if use_onion_lab:
@@ -478,7 +576,72 @@ def render_scan_section(user: dict) -> None:
                     "precheck_reason": disc["reason"],
                 })
 
-        # 2. Optional Authorized URL discovery (blocks & writes audit event without consent checkbox!)
+        # 2. Optional Wikimedia Commons discovery
+        if use_wikimedia:
+            disc_wm = discover_wikimedia_candidates(wikimedia_kw, limit=wikimedia_limit)
+            source_status_rows.append({
+                "source": "wikimedia_commons",
+                "label": WIKIMEDIA_LABEL,
+                "status": "ok" if disc_wm["status"] == "ok" else "inaccessible",
+                "discovered_urls": len(disc_wm.get("candidates", [])),
+                "detail": disc_wm.get("reason") or f"query='{wikimedia_kw}'",
+            })
+            if disc_wm["status"] == "ok":
+                extra_candidates.extend(disc_wm["candidates"])
+            else:
+                st.warning(f"{WIKIMEDIA_LABEL}: {disc_wm['reason']}")
+                extra_candidates.append({
+                    "rel": "live_wikimedia/discovery_inaccessible",
+                    "source_category": "live_wikimedia",
+                    "source_label": WIKIMEDIA_LABEL,
+                    "simulated": False,
+                    "is_remote": True,
+                    "fetch_kind": "inaccessible_precheck",
+                    "ref_type": "url",
+                    "source_ref": "https://commons.wikimedia.org/w/api.php",
+                    "precheck_reason": disc_wm["reason"],
+                })
+
+        # 3. Optional Consented Reverse-Image Search (hard-blocks without mark + consent)
+        if use_reverse:
+            try:
+                disc_rev = discover_reverse_image_candidates(
+                    image_bytes=qinfo["raw"] or b"",
+                    image_id=qinfo["image_id"],
+                    is_marked_public_test=bool(qinfo["is_public_test_image"] and rev_marked_public),
+                    consent_confirmed=rev_consent,
+                    user=user["username"],
+                    vault_user_id=user["id"] if qinfo["vault_image_id"] else None,
+                    vault_image_id=qinfo["vault_image_id"],
+                )
+            except ReverseImageConsentError as exc:
+                st.error(str(exc))
+                return
+
+            source_status_rows.append({
+                "source": f"reverse_image ({disc_rev.get('provider', 'unconfigured')})",
+                "label": REVERSE_IMAGE_LABEL,
+                "status": "ok" if disc_rev["status"] == "ok" else "inaccessible",
+                "discovered_urls": len(disc_rev.get("candidates", [])),
+                "detail": disc_rev.get("reason") or f"provider={disc_rev.get('provider')}",
+            })
+            if disc_rev["status"] == "ok":
+                extra_candidates.extend(disc_rev["candidates"])
+            else:
+                st.warning(f"{REVERSE_IMAGE_LABEL}: {disc_rev['reason']}")
+                extra_candidates.append({
+                    "rel": "reverse_image/provider_inaccessible",
+                    "source_category": "reverse_image",
+                    "source_label": REVERSE_IMAGE_LABEL,
+                    "simulated": False,
+                    "is_remote": True,
+                    "fetch_kind": "inaccessible_precheck",
+                    "ref_type": "url",
+                    "source_ref": f"reverse_image://{disc_rev.get('provider', 'unconfigured')}",
+                    "precheck_reason": disc_rev["reason"],
+                })
+
+        # 4. Optional Authorized URL discovery (blocks & writes audit event without consent checkbox!)
         if use_auth_url:
             raw_urls = [u.strip() for line in auth_urls_text.splitlines() for u in line.split(",") if u.strip()]
             if not raw_urls:
@@ -503,7 +666,7 @@ def render_scan_section(user: dict) -> None:
                 })
             extra_candidates.extend(disc_au["candidates"])
 
-        # 3. Optional Self-Hosted Onion Lab discovery
+        # 5. Optional Self-Hosted Onion Lab discovery
         if use_onion_lab:
             from crawler.tor_source import discover_onion_lab_candidates
 
@@ -516,7 +679,8 @@ def render_scan_section(user: dict) -> None:
                         "label": TOR_SOURCE_LABEL,
                         "status": svc["status"],
                         "discovered_urls": svc.get("images", 0),
-                        "detail": svc.get("reason") or (TOR_FALLBACK_BANNER if svc.get("local_fallback") else "Tor SOCKS5h"),
+                        "detail": svc.get("reason")
+                        or (TOR_FALLBACK_BANNER if svc.get("local_fallback") else "Tor SOCKS5h"),
                     })
             else:
                 source_status_rows.append({

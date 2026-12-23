@@ -42,6 +42,7 @@ def init_db(db_path: Path | str | None = None) -> None:
                 phash64 TEXT NOT NULL,
                 encrypted_blob BLOB NOT NULL,
                 uploaded_at TEXT NOT NULL,
+                is_public_test_image INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
             );
 
@@ -59,3 +60,8 @@ def init_db(db_path: Path | str | None = None) -> None:
             );
             """
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(vault_images);").fetchall()}
+        if "is_public_test_image" not in cols:
+            conn.execute(
+                "ALTER TABLE vault_images ADD COLUMN is_public_test_image INTEGER NOT NULL DEFAULT 0;"
+            )

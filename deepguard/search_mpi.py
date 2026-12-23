@@ -165,6 +165,14 @@ def _fetch_remote_task(task: dict) -> dict:
         from deepguard.sources.live_openverse import fetch_openverse_thumbnail_in_memory
 
         return fetch_openverse_thumbnail_in_memory(url)
+    if kind == "wikimedia":
+        from deepguard.sources.live_wikimedia import fetch_wikimedia_thumbnail_in_memory
+
+        return fetch_wikimedia_thumbnail_in_memory(url)
+    if kind == "reverse_image":
+        from deepguard.sources.reverse_image import fetch_reverse_candidate_in_memory
+
+        return fetch_reverse_candidate_in_memory(url, allowed_host=task.get("h") or None)
     if kind == "authorized_url":
         from deepguard.sources.authorized_url import fetch_authorized_image_in_memory
 

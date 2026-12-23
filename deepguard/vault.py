@@ -103,6 +103,7 @@ def add_vault_image(
     raw_bytes: bytes,
     db_path: Path | str | None = None,
     fernet_key: str | bytes | None = None,
+    is_public_test_image: bool = False,
 ) -> dict:
     """Validate, fingerprint, Fernet-encrypt, and store an image for user_id."""
     fmt = validate_image_file(filename, raw_bytes)
@@ -121,9 +122,9 @@ def add_vault_image(
             """
             INSERT INTO vault_images (
                 image_id, user_id, filename, mime_format, size_bytes,
-                sha256, phash64, encrypted_blob, uploaded_at
+                sha256, phash64, encrypted_blob, uploaded_at, is_public_test_image
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 image_id,
@@ -135,6 +136,7 @@ def add_vault_image(
                 phash64,
                 encrypted_blob,
                 uploaded_at,
+                1 if is_public_test_image else 0,
             ),
         )
 
@@ -142,7 +144,8 @@ def add_vault_image(
         username_for(user_id, db_path),
         "upload",
         {"user_id": user_id, "image_id": image_id, "sha256": sha256,
-         "phash64": phash64, "size_bytes": len(raw_bytes)},
+         "phash64": phash64, "size_bytes": len(raw_bytes),
+         "is_public_test_image": bool(is_public_test_image)},
         db_path=db_path,
     )
 
@@ -155,6 +158,7 @@ def add_vault_image(
         "sha256": sha256,
         "phash64": phash64,
         "uploaded_at": uploaded_at,
+        "is_public_test_image": bool(is_public_test_image),
     }
 
 
@@ -165,14 +169,58 @@ def list_vault_images(user_id: int, db_path: Path | str | None = None) -> list[d
         rows = conn.execute(
             """
             SELECT image_id, user_id, filename, mime_format, size_bytes,
-                   sha256, phash64, uploaded_at
+                   sha256, phash64, uploaded_at, is_public_test_image
             FROM vault_images
             WHERE user_id = ?
             ORDER BY uploaded_at DESC;
             """,
             (user_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["is_public_test_image"] = bool(d.get("is_public_test_image", 0))
+        out.append(d)
+    return out
+
+
+def is_vault_image_public_test(
+    user_id: int,
+    image_id: str,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Return True iff image_id belongs to user_id and is explicitly marked safe to share publicly."""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT is_public_test_image FROM vault_images WHERE image_id = ? AND user_id = ?;",
+            (image_id, user_id),
+        ).fetchone()
+    return bool(row and row["is_public_test_image"])
+
+
+def set_vault_image_public_test_mark(
+    user_id: int,
+    image_id: str,
+    is_public_test_image: bool,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Update the 'test image, safe to share publicly' flag for a user's vault image."""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE vault_images SET is_public_test_image = ? WHERE image_id = ? AND user_id = ?;",
+            (1 if is_public_test_image else 0, image_id, user_id),
+        )
+        updated = cur.rowcount > 0
+    if updated:
+        append_event(
+            username_for(user_id, db_path),
+            "vault_public_test_mark",
+            {"user_id": user_id, "image_id": image_id, "is_public_test_image": bool(is_public_test_image)},
+            db_path=db_path,
+        )
+    return updated
 
 
 def get_vault_image_bytes(
