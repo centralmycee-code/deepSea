@@ -1,8 +1,9 @@
-"""Page 3: Seed SIMULATED demo data, run MPI search (SIMULATED + LIVE + Onion Lab), and assess deepfakes."""
+"""Page 3: Guided Scan & Deepfake Assessment with live 5-stage stepper and colored status badges."""
 
 from __future__ import annotations
 
 import base64
+import html
 import importlib.util
 import json
 import os
@@ -32,6 +33,15 @@ from deepguard.sources.reverse_image import (
     discover_reverse_image_candidates,
     resolve_reverse_image_provider,
 )
+from deepguard.theme import (
+    explainer,
+    hero,
+    inject_theme,
+    render_scan_stepper_html,
+    source_label_badge,
+    status_badge,
+    step_card,
+)
 from deepguard.ui import render_environment_banners
 from onion_lab.start_lab import (
     RUNTIME_STATE_FILE,
@@ -42,19 +52,27 @@ from onion_lab.start_lab import (
     stop_service,
 )
 
-st.set_page_config(page_title="DeepGuard — Scan & Detect", page_icon="🔎", layout="wide")
+st.set_page_config(page_title="DeepGuard — 3 · Scan & Detect", page_icon="🔎", layout="wide")
 ROOT = Path(__file__).resolve().parent.parent
 QUERY_OPTIONS = ("Seeded query A (SIMULATED)", "Seeded no-match query B (SIMULATED)", "One of my vault images")
 
 
 def render_seed_section() -> None:
-    st.subheader("Demo data (SIMULATED)")
-    st.caption("Default corpora are SIMULATED: synthetic Pillow images, no real people, no real URLs (works offline).")
-    if st.button("Seed demo data"):
+    step_card(
+        "A",
+        "Prepare Deterministic Demo Collection (SIMULATED)",
+        "Generates synthetic geometric test images (never real people) across 4 simulated categories plus "
+        "exact, resized, edited, and metadata-stripped test cases. Works 100% offline.",
+        badge_html=status_badge("SIMULATED", "simulated"),
+    )
+    if st.button(
+        "Seed demo data",
+        help="Builds (or resets) the deterministic 45-image simulated test set and ground_truth.json. Running twice produces identical files.",
+    ):
         from deepguard.seeder import seed_demo
 
         rows = seed_demo()
-        st.success(f"Seeded {len(rows)} SIMULATED files (deterministic; reseeding gives identical files).")
+        st.success(f"Prepared {len(rows)} deterministic SIMULATED test files.")
         st.dataframe(rows, width="stretch", hide_index=True)
 
 
@@ -84,13 +102,18 @@ def get_query(user: dict) -> dict:
     """Return query info: {fp, label, raw, image_id, vault_image_id, is_public_test_image}."""
     from deepguard.search_mpi import fingerprint_bytes
 
-    choice = st.radio("Query image", QUERY_OPTIONS, horizontal=True)
+    choice = st.radio(
+        "Choose the reference photo to search for",
+        QUERY_OPTIONS,
+        horizontal=True,
+        help="Pick one of the synthetic demo queries or select an encrypted photo from your personal Vault.",
+    )
     if choice == QUERY_OPTIONS[2]:
         from deepguard.vault import get_vault_image_bytes, list_vault_images
 
         items = list_vault_images(user["id"])
         if not items:
-            st.warning("Your vault is empty. Upload an image on the Vault page first.")
+            st.warning("Your vault is empty. Upload an image on 1 · Vault first, or use Seeded query A.")
             return {
                 "fp": None,
                 "label": "vault",
@@ -104,7 +127,7 @@ def get_query(user: dict) -> dict:
             f"[{'public test' if i.get('is_public_test_image') else 'private'}]": i
             for i in items
         }
-        chosen = by_label[st.selectbox("Vault image", list(by_label))]
+        chosen = by_label[st.selectbox("Vault photo", list(by_label))]
         image_id = chosen["image_id"]
         raw = get_vault_image_bytes(user["id"], image_id)  # decrypted in memory only
         return {
@@ -119,7 +142,7 @@ def get_query(user: dict) -> dict:
     rel = "query/query.png" if choice == QUERY_OPTIONS[0] else "query/query_nomatch.png"
     path = CORPORA_DIR / rel
     if not path.exists():
-        st.warning("Seeded queries not found. Click **Seed demo data** first.")
+        st.warning("Demo queries not found yet. Click **Seed demo data** above first.")
         return {
             "fp": None,
             "label": rel,
@@ -135,7 +158,7 @@ def get_query(user: dict) -> dict:
         "raw": raw,
         "image_id": f"seeded:{rel}",
         "vault_image_id": None,
-        "is_public_test_image": True,  # synthetic Pillow demo image (still requires consent checkbox!)
+        "is_public_test_image": True,
     }
 
 
@@ -228,45 +251,127 @@ def run_detection_on_matches(user: dict, scan_id: str, res: dict, det_threshold:
     )
 
 
+def _render_source_badge_table(res: dict) -> None:
+    """Render an HTML table showing every scanned source with SIMULATED/LIVE & ok/inaccessible pills."""
+    rows_html = []
+    for cat, stats in res["summary"]["by_category"].items():
+        lbl_pill = source_label_badge(stats.get("source_label", "SIMULATED"))
+        if stats["inaccessible"] > 0 and stats["match"] == 0 and stats["no_match"] == 0:
+            st_pill = status_badge("inaccessible", "inaccessible")
+        elif stats["inaccessible"] > 0:
+            st_pill = f"{status_badge('partial', 'warning')} {status_badge(str(stats['inaccessible']) + ' unreachable', 'inaccessible')}"
+        else:
+            st_pill = status_badge("ok", "ok")
+
+        rows_html.append(
+            f"<tr>"
+            f"<td><strong>{html.escape(cat)}</strong></td>"
+            f"<td>{lbl_pill}</td>"
+            f"<td>{st_pill}</td>"
+            f"<td>{stats['selected']}</td>"
+            f"<td><strong>{stats['match']}</strong></td>"
+            f"<td>{stats['no_match']}</td>"
+            f"<td>{stats['inaccessible']}</td>"
+            f"</tr>"
+        )
+
+    for ext in res.get("source_status_rows") or []:
+        # Only add external discovery row if not already summarized with 0 items
+        if ext.get("discovered_urls", 0) == 0 and ext.get("status") != "ok":
+            lbl_pill = source_label_badge(ext.get("label", "LIVE"))
+            st_pill = status_badge(ext.get("status", "inaccessible"), ext.get("status", "inaccessible"))
+            rows_html.append(
+                f"<tr>"
+                f"<td><strong>{html.escape(str(ext.get('source')))}</strong> "
+                f"<span style='font-size:0.78rem;'>({html.escape(str(ext.get('detail', '')))})</span></td>"
+                f"<td>{lbl_pill}</td>"
+                f"<td>{st_pill}</td>"
+                f"<td>0</td><td>0</td><td>0</td><td>1</td>"
+                f"</tr>"
+            )
+
+    st.markdown(
+        '<table class="dg-table">'
+        "<thead><tr>"
+        "<th>Source Collection</th><th>Origin Badge</th><th>Status</th>"
+        "<th>Checked</th><th>Qualifying</th><th>No Match</th><th>Unreachable</th>"
+        "</tr></thead>"
+        f"<tbody>{''.join(rows_html)}</tbody></table>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_result(res: dict) -> None:
-    st.subheader("Results")
-    st.info(f"Executed via **{res['execution']}** — backend: `{res['backend']}`")
+    t = res["summary"]["total"]
+    by_cat = res["summary"]["by_category"]
+    unreachable_sources = sum(
+        1 for v in by_cat.values() if v["inaccessible"] > 0 and v["match"] == 0 and v["no_match"] == 0
+    )
+
+    # Plain-language summary card ("4 of 45 images qualify; 41 did not match; 0 sources unreachable")
+    plain_summary = (
+        f"{t['match']} of {t['selected']} {'image qualifies' if t['match'] == 1 else 'images qualify'}; "
+        f"{t['no_match']} did not match; "
+        f"{unreachable_sources} {'source' if unreachable_sources == 1 else 'sources'} unreachable"
+        + (f" ({t['inaccessible']} unavailable items)." if t["inaccessible"] else ".")
+    )
+
+    st.markdown(
+        f'<div class="dg-card" style="border-left:5px solid #6D0808;">'
+        f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem;">'
+        f'<div><div style="font-size:0.73rem;font-weight:800;text-transform:uppercase;'
+        f'letter-spacing:0.08em;color:#6D0808;">Plain-Language Scan Summary</div>'
+        f'<div style="font-size:1.22rem;font-weight:800;color:#2D0000;margin-top:0.15rem;">'
+        f"{html.escape(plain_summary)}</div></div>"
+        f"<div>{status_badge(res['execution'], 'neutral')}</div>"
+        f"</div>"
+        f'<div style="font-size:0.86rem;margin-top:0.45rem;">'
+        f"Rule used: exact SHA-256 file match OR visual similarity ≥ <strong>{res['threshold']:.0f}%</strong> "
+        f"(<em>{html.escape(res['threshold_note'])}</em>)."
+        f"</div></div>",
+        unsafe_allow_html=True,
+    )
+
     if res.get("onion_banner"):
         st.warning(f"⚠️ {res['onion_banner']}")
-    st.warning(
-        f"⚠️ {res['threshold_note']}. Qualifies if SHA-256 matches exactly OR similarity ≥ "
-        f"{res['threshold']:.0f}%."
-    )
+
     c1, c2, c3, c4 = st.columns(4)
-    t = res["summary"]["total"]
-    c1.metric("Wall time (MPI_Wtime, incl. gather)", f"{res['wall_time_s']:.4f} s")
-    c2.metric("Matches", t["match"])
-    c3.metric("No match", t["no_match"])
-    c4.metric("Inaccessible", t["inaccessible"])
+    c1.metric(
+        "Total Scan Time",
+        f"{res['wall_time_s']:.4f} s",
+        help="Measured end-to-end with MPI_Wtime, including distributing work and gathering results.",
+    )
+    c2.metric("Qualifying Matches", t["match"], help="Candidates with exact SHA-256 or visual pHash similarity >= 60%.")
+    c3.metric("Did Not Match", t["no_match"], help="Reachable candidates below the 60% similarity screening rule.")
+    c4.metric("Unreachable Items", t["inaccessible"], help="Recorded separately from non-matches when a source is offline or blocked.")
+
     tm = res.get("timing")
     if tm:
         st.caption(
-            f"Worker timing breakdown — Local corpus compute (max rank): `{tm['max_local_compute_s']:.4f} s` "
-            f"(`{tm['local_items_processed']}` items) | I/O-bound remote URL fetch+fingerprint (max rank): "
-            f"`{tm['max_remote_io_s']:.4f} s` (`{tm['remote_url_items_processed']}` URLs)"
+            f"Timing split — Local files (CPU): `{tm['max_local_compute_s']:.4f} s` (`{tm['local_items_processed']}` items) · "
+            f"Live/Onion URLs (network I/O in RAM): `{tm['max_remote_io_s']:.4f} s` (`{tm['remote_url_items_processed']}` URLs)"
         )
 
-    if res.get("source_status_rows"):
-        st.write("**Selected External / Live / Onion Source Status (`ok` / `inaccessible`)**")
-        st.dataframe(res["source_status_rows"], width="stretch", hide_index=True)
+    st.markdown("#### Source Availability & Match Breakdown")
+    _render_source_badge_table(res)
 
     det = res.get("detection")
     if det:
-        st.subheader("Deepfake Assessment on Qualifying Matches")
-        if det.get("banner"):
-            st.warning(f"⚠️ {det['banner']}")
-        st.caption(
-            f"**Classifier Model:** `{det['model_name']}` | "
-            f"**Execution Device:** `{det['device'].upper()}` (`{det['backend']}`) | "
-            f"**Decision Threshold:** `{det['threshold']:.0f}%` (±`{det['uncertain_band']:.0f}%` uncertain band) | "
-            f"**Preprocess / Inference:** `{det['preprocess_ms']:.2f} ms` / `{det['inference_ms']:.2f} ms`"
+        st.markdown("#### Deepfake Assessment on Qualifying Matches")
+        dev_badge = status_badge("CUDA GPU", "ok") if det.get("is_cuda") else status_badge("CPU FALLBACK", "warning")
+        st.markdown(
+            f'<div class="dg-card">'
+            f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem;">'
+            f"<div><strong>Model:</strong> <code>{html.escape(str(det['model_name']))}</code> &nbsp; "
+            f"<strong>Threshold:</strong> <code>{det['threshold']:.0f}%</code> (±{det['uncertain_band']:.0f}% uncertain band)</div>"
+            f"<div>{dev_badge}</div>"
+            f"</div>"
+            f'<div style="font-size:0.86rem;margin-top:0.35rem;">'
+            f"<strong>Important:</strong> {html.escape(str(det['disclaimer']))}"
+            + (f" <em>({html.escape(str(det['banner']))})</em>" if det.get("banner") else "")
+            + "</div></div>",
+            unsafe_allow_html=True,
         )
-        st.info(f"ℹ️ {det['disclaimer']}")
 
         qualifying_rows = [
             {
@@ -289,89 +394,104 @@ def render_result(res: dict) -> None:
             if r.get("qualifies") and r.get("status") == "match"
         ]
         if qualifying_rows:
-            st.write("**Match Score & Deepfake Likelihood (Side by Side)**")
-            st.dataframe(qualifying_rows, width="stretch", hide_index=True)
+            st.dataframe(
+                qualifying_rows,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "match_similarity_pct": st.column_config.NumberColumn(
+                        "Visual Match (%)",
+                        format="%.2f%%",
+                        help="pHash similarity: 100 * (1 - HammingDistance / 64). 60% is a screening rule, not proof of identity.",
+                    ),
+                    "deepfake_likelihood_pct": st.column_config.NumberColumn(
+                        "Deepfake Score (%)",
+                        format="%.2f%%",
+                        help="Classifier model probability (0-100%), not the percentage of edited pixels.",
+                    ),
+                },
+            )
         else:
-            st.caption("No qualifying matches reached the scan threshold, so 0 images were sent to the detector.")
-
-    st.write("**Per-source status**")
-    st.dataframe(
-        [{"source_category": k, **v} for k, v in res["summary"]["by_category"].items()],
-        width="stretch",
-        hide_index=True,
-    )
-    st.write("**Per-rank work**")
-    st.dataframe(res["per_rank"], width="stretch", hide_index=True)
+            st.caption("No candidates crossed the 60% match threshold, so 0 images needed deepfake scoring.")
 
     ev = res.get("evaluation")
-    st.write("**Accuracy vs ground_truth.json (SIMULATED corpus items)**")
-    if ev is None:
-        st.caption("No ground truth for this query (not a seeded query): FP/FN not computable.")
-    else:
-        e1, e2, e3, e4 = st.columns(4)
-        e1.metric("True positives", ev["tp"])
-        e2.metric("False positives", ev["fp"])
-        e3.metric("False negatives", ev["fn"])
-        e4.metric("True negatives", ev["tn"])
-        if ev["false_positives"]:
-            st.write(f"False positives: `{', '.join(ev['false_positives'])}`")
-        if ev["false_negatives"]:
-            st.write(f"False negatives: `{', '.join(ev['false_negatives'])}`")
-        if ev["true_matches_in_inaccessible_sources"]:
-            st.write(
-                "True matches not scanned (inaccessible): "
-                f"`{', '.join(ev['true_matches_in_inaccessible_sources'])}`"
-            )
+    with st.expander("Technical Details: Per-Rank MPI Work, Accuracy vs Ground Truth & Full Table", expanded=False):
+        st.write("**Work handled by each MPI rank**")
+        st.dataframe(res["per_rank"], width="stretch", hide_index=True)
 
-    cols = [
-        "status",
-        "source_label",
-        "similarity",
-        "exact_sha256",
-        "deepfake_likelihood_pct",
-        "deepfake_label",
-        "detector_device",
-        "source_category",
-        "ref_type",
-        "source_ref",
-        "license",
-        "creator",
-        "rel",
-        "collected_at",
-        "scanned_at_utc",
-        "rank",
-        "hamming",
-        "phash64",
-        "sha256",
-        "reason",
-    ]
-    st.write("**All candidates**")
-    st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], width="stretch", hide_index=True)
+        st.write("**Accuracy against `ground_truth.json` (SIMULATED test cases)**")
+        if ev is None:
+            st.caption("Ground-truth evaluation applies only to the two seeded synthetic test queries.")
+        else:
+            e1, e2, e3, e4 = st.columns(4)
+            e1.metric("True Positives", ev["tp"])
+            e2.metric("False Positives", ev["fp"])
+            e3.metric("False Negatives", ev["fn"])
+            e4.metric("True Negatives", ev["tn"])
+            if ev["false_positives"]:
+                st.write(f"False positives: `{', '.join(ev['false_positives'])}`")
+            if ev["false_negatives"]:
+                st.write(f"False negatives: `{', '.join(ev['false_negatives'])}`")
+            if ev["true_matches_in_inaccessible_sources"]:
+                st.write(
+                    "True matches inside unreachable sources: "
+                    f"`{', '.join(ev['true_matches_in_inaccessible_sources'])}`"
+                )
+
+        cols = [
+            "status",
+            "source_label",
+            "similarity",
+            "exact_sha256",
+            "deepfake_likelihood_pct",
+            "deepfake_label",
+            "detector_device",
+            "source_category",
+            "ref_type",
+            "source_ref",
+            "license",
+            "creator",
+            "rel",
+            "collected_at",
+            "scanned_at_utc",
+            "rank",
+            "hamming",
+            "phash64",
+            "sha256",
+            "reason",
+        ]
+        st.write("**All checked candidates**")
+        st.dataframe([{k: r.get(k) for k in cols} for r in res["results"]], width="stretch", hide_index=True)
 
 
 def _render_reverse_image_controls(qinfo: dict, key_prefix: str) -> tuple[bool, bool, bool]:
     """Render OFF-by-default reverse-image controls; return (enabled, marked_public_test, consent)."""
     provider_name, api_key = resolve_reverse_image_provider()
-    use_rev = st.checkbox(f"`{REVERSE_IMAGE_LABEL}` (OFF by default)", value=False, key=f"{key_prefix}_rev")
-    key_status = f"provider=`{provider_name}`" if api_key else "no API key set -> reports `inaccessible`"
-    st.caption(f"Status: **OFF by default** ({key_status}; uploads consented test image to provider)")
+    use_rev = st.checkbox(
+        f"`{REVERSE_IMAGE_LABEL}` (OFF by default)",
+        value=False,
+        key=f"{key_prefix}_rev",
+        help="Optional external reverse-image search. Strictly disabled for private vault photos.",
+    )
+    key_status = f"provider=`{provider_name}`" if api_key else "no API key configured -> reports `inaccessible`"
+    st.caption(f"Default: **OFF** ({key_status})")
     if not use_rev:
         return False, False, False
 
     if qinfo["vault_image_id"] is not None and not qinfo["is_public_test_image"]:
         st.error(
-            "This Vault image is PRIVATE and lacks the `'test image, safe to share publicly'` mark. "
-            "Open **1_Vault** to explicitly mark a test image before enabling reverse-image search."
+            "Blocked: this Vault photo is PRIVATE and lacks the `'test image, safe to share publicly'` mark. "
+            "Open **1 · Vault** if you want to mark a non-sensitive test image."
         )
         return True, False, False
 
     marked_public = st.checkbox(
-        "Confirm mark: 'test image, safe to share publicly' (never use private personal photos)",
+        "Confirm: this is a 'test image, safe to share publicly' (never upload private personal photos)",
         value=False,
         key=f"{key_prefix}_rev_mark",
     )
     consent = st.checkbox(
-        "I explicitly consent to sending this public test image to the configured reverse-image provider",
+        "I consent to uploading this public test image to the configured reverse-image provider",
         value=False,
         key=f"{key_prefix}_rev_consent",
     )
@@ -381,18 +501,37 @@ def _render_reverse_image_controls(qinfo: dict, key_prefix: str) -> tuple[bool, 
 def render_scan_section(user: dict) -> None:
     from deepguard.search_mpi import ScanSelectionError, evaluate, load_sources, run_search, select_candidates
 
-    st.subheader("Near-duplicate scan & deepfake assessment")
+    step_card(
+        "B",
+        "Configure & Run Parallel Search + Deepfake Check",
+        "Pick a reference photo, choose General Scan (all 4 simulated sources offline) or Custom Scan "
+        "(pick specific simulated, live public, authorized website, or self-hosted onion sources), and click Run scan.",
+        badge_html=status_badge("60% Screening Rule", "neutral"),
+    )
     sources = load_sources()
     if not sources:
-        st.info("No corpora found. Click **Seed demo data** first.")
+        st.info("No demo collection found yet. Click **Seed demo data** above first.")
         return
 
     qinfo = get_query(user)
     query_fp = qinfo["fp"]
     if qinfo["raw"]:
-        st.image(qinfo["raw"], caption=f"Query: {qinfo['label']}", width=160)
+        q_col1, q_col2 = st.columns([1, 3.2], vertical_alignment="center")
+        with q_col1:
+            st.image(qinfo["raw"], caption=f"Query: {qinfo['label']}", width=145)
+        with q_col2:
+            if query_fp:
+                st.markdown(
+                    f"**Selected Reference Photo:** `{qinfo['label']}`  \n"
+                    f"- **Exact Seal (`SHA-256`):** `{query_fp['sha256'][:24]}...`  \n"
+                    f"- **Visual Fingerprint (`64-bit pHash`):** `{query_fp['phash64']}`",
+                )
 
-    mode = st.radio("Scan type", ("General Scan (all 4 SIMULATED categories)", "Custom Scan"), horizontal=True)
+    mode = st.radio(
+        "Scan scope",
+        ("General Scan (all 4 SIMULATED categories)", "Custom Scan (pick categories, live APIs, or Onion Lab)"),
+        horizontal=True,
+    )
     cats, files = [], []
 
     use_openverse = False
@@ -415,40 +554,40 @@ def render_scan_section(user: dict) -> None:
     onion_snap = _onion_runtime_snapshot()
 
     if mode.startswith("General"):
-        st.markdown("**Optional Live Sources (OFF by default — SIMULATED offline scan runs by default)**")
-        g1, g2, g3 = st.columns(3)
-        with g1:
-            use_openverse = st.checkbox(f"`{OPENVERSE_LABEL}`", value=False, key="gen_ov")
-            st.caption("Keywords only; thumbnails in RAM.")
-            if use_openverse:
-                openverse_kw = st.text_input("Openverse keywords", value=openverse_kw, key="gen_ov_kw")
-                openverse_limit = int(st.number_input("Max Openverse (<=30)", 1, 30, 10, key="gen_ov_lim"))
-        with g2:
-            use_wikimedia = st.checkbox(f"`{WIKIMEDIA_LABEL}`", value=False, key="gen_wm")
-            st.caption("Keywords only; File namespace thumbnails in RAM.")
-            if use_wikimedia:
-                wikimedia_kw = st.text_input("Wikimedia keywords", value=wikimedia_kw, key="gen_wm_kw")
-                wikimedia_limit = int(st.number_input("Max Wikimedia (<=30)", 1, 30, 10, key="gen_wm_lim"))
-        with g3:
-            use_reverse, rev_marked_public, rev_consent = _render_reverse_image_controls(qinfo, "gen")
+        with st.expander("Optional Live Sources for General Scan (OFF by default — offline demo works without these)", expanded=False):
+            g1, g2, g3 = st.columns(3)
+            with g1:
+                use_openverse = st.checkbox(f"`{OPENVERSE_LABEL}`", value=False, key="gen_ov")
+                st.caption("Sends keywords only; thumbnails stay in RAM.")
+                if use_openverse:
+                    openverse_kw = st.text_input("Openverse keywords", value=openverse_kw, key="gen_ov_kw")
+                    openverse_limit = int(st.number_input("Max Openverse (<=30)", 1, 30, 10, key="gen_ov_lim"))
+            with g2:
+                use_wikimedia = st.checkbox(f"`{WIKIMEDIA_LABEL}`", value=False, key="gen_wm")
+                st.caption("Sends keywords only; Commons thumbnails in RAM.")
+                if use_wikimedia:
+                    wikimedia_kw = st.text_input("Wikimedia keywords", value=wikimedia_kw, key="gen_wm_kw")
+                    wikimedia_limit = int(st.number_input("Max Wikimedia (<=30)", 1, 30, 10, key="gen_wm_lim"))
+            with g3:
+                use_reverse, rev_marked_public, rev_consent = _render_reverse_image_controls(qinfo, "gen")
     else:
-        st.markdown("**1. SIMULATED Local Corpora**")
-        cats = st.multiselect("SIMULATED categories", CATEGORIES)
+        st.markdown("**1. SIMULATED Offline Collections**")
+        cats = st.multiselect("Pick SIMULATED categories", CATEGORIES)
         by_rel = {f"{s['rel']} — {s['source_ref']} [SIMULATED]": s["rel"] for s in sources}
-        files = [by_rel[x] for x in st.multiselect("Individual SIMULATED sources", list(by_rel))]
+        files = [by_rel[x] for x in st.multiselect("Or pick individual SIMULATED files", list(by_rel))]
 
-        st.markdown("**2. Live & Self-Hosted Onion Sources**")
+        st.markdown("**2. Optional Live & Self-Hosted Onion Sources**")
         r1c1, r1c2, r1c3 = st.columns(3)
         with r1c1:
             use_openverse = st.checkbox(f"`{OPENVERSE_LABEL}`", value=False, key="cust_ov")
-            st.caption("Status: **on-demand** (`api.openverse.org`, keywords only, in-memory thumbnails)")
+            st.caption("Keywords only (`api.openverse.org`); thumbnails in RAM.")
             if use_openverse:
                 openverse_kw = st.text_input("Openverse keywords", value=openverse_kw, key="cust_ov_kw")
                 openverse_limit = int(st.number_input("Page size (<=30)", 1, 30, 10, key="cust_ov_lim"))
 
         with r1c2:
             use_wikimedia = st.checkbox(f"`{WIKIMEDIA_LABEL}`", value=False, key="cust_wm")
-            st.caption("Status: **on-demand** (`commons.wikimedia.org`, keywords only, in-memory thumbnails)")
+            st.caption("Keywords only (`commons.wikimedia.org`); thumbnails in RAM.")
             if use_wikimedia:
                 wikimedia_kw = st.text_input("Wikimedia keywords", value=wikimedia_kw, key="cust_wm_kw")
                 wikimedia_limit = int(st.number_input("Max results (<=30)", 1, 30, 10, key="cust_wm_lim"))
@@ -459,7 +598,7 @@ def render_scan_section(user: dict) -> None:
         r2c1, r2c2 = st.columns(2)
         with r2c1:
             use_auth_url = st.checkbox(f"`{AUTHORIZED_URL_LABEL}`", value=False, key="cust_au")
-            st.caption("Status: **requires ownership consent** (same-domain, robots.txt, DNS SSRF guard)")
+            st.caption("Scans same-domain `<img>` tags on pages you own/are authorized to test (DNS SSRF & robots.txt guarded).")
             if use_auth_url:
                 auth_urls_text = st.text_area(
                     "Authorized page URLs (one per line)",
@@ -474,11 +613,15 @@ def render_scan_section(user: dict) -> None:
 
         with r2c2:
             use_onion_lab = st.checkbox(f"`{TOR_SOURCE_LABEL}`", value=False, key="cust_tor")
-            st.caption(f"Runtime status: **{onion_snap['status']}** (mode: `{onion_snap['mode']}`)")
+            st.markdown(
+                f"Lab status: {status_badge(onion_snap['status'], onion_snap['status'])} "
+                f"<span style='font-size:0.82rem;'>(mode: <code>{html.escape(str(onion_snap['mode']))}</code>)</span>",
+                unsafe_allow_html=True,
+            )
             if onion_snap.get("banner"):
                 st.warning(onion_snap["banner"])
-            with st.expander("Manage self-hosted Onion Lab (127.0.0.1 only)", expanded=False):
-                st.caption("Never uses Tor on Windows laptop; starts 2 local 127.0.0.1 synthetic servers.")
+            with st.expander("Manage self-hosted Onion Lab (127.0.0.1 loopback only)", expanded=False):
+                st.caption("Starts 2 local 127.0.0.1 synthetic servers (never starts Tor on Windows laptop; never crawls third-party onion sites).")
                 b1, b2, b3 = st.columns(3)
                 if b1.button("Start lab", key="btn_start_onion"):
                     start_lab(no_tor=True if os.name == "nt" else None, publish_timeout_s=30.0)
@@ -490,37 +633,50 @@ def render_scan_section(user: dict) -> None:
                     stop_lab()
                     st.rerun()
 
-    col_inacc, col_thresh = st.columns(2)
+    col_inacc, col_thresh, col_mpi = st.columns([1.2, 1.2, 1.0])
     with col_inacc:
         inacc_opts = ["(none)", *CATEGORIES, *[s["rel"] for s in sources]]
-        inacc = st.selectbox("Mark one SIMULATED source inaccessible (demo)", inacc_opts)
+        inacc = st.selectbox(
+            "Simulate an unreachable source (demo)",
+            inacc_opts,
+            help="Marks a source offline so you can see how DeepGuard separates 'unreachable' sources from 'no match'.",
+        )
         inaccessible = [] if inacc == "(none)" else [inacc]
     with col_thresh:
         det_threshold = float(
             st.slider(
-                "Deepfake classification threshold (%)",
+                "Deepfake alert cutoff (%)",
                 min_value=10,
                 max_value=90,
                 value=50,
                 step=5,
-                help="Default 50% (±10% uncertain band). Score is a model output, not proof of manipulation.",
+                help="Threshold (default 50%, ±10% uncertain band) separating 'likely genuine', 'uncertain', and 'likely manipulated'.",
             )
         )
-
-    launcher = mpi_launcher()
-    if launcher:
-        n_ranks = st.number_input("MPI ranks", 1, 8, 2)
-        st.caption(f"MPI launcher found: `{launcher}` — scan runs as a subprocess.")
-    else:
-        n_ranks = 1
-        st.caption(
-            "mpiexec/mpirun + mpi4py not available: scan runs **1 rank in-process** "
-            "(same code path, single-process communicator)."
-        )
+    with col_mpi:
+        launcher = mpi_launcher()
+        if launcher:
+            n_ranks = int(
+                st.number_input(
+                    "Parallel MPI worker ranks",
+                    1,
+                    8,
+                    2,
+                    help="MPI rank: an independent worker process that hashes and compares its own share of candidate images in parallel.",
+                )
+            )
+        else:
+            n_ranks = 1
+            st.text_input(
+                "Parallel MPI worker ranks",
+                value="1 rank (in-process)",
+                disabled=True,
+                help="MPI rank: an independent parallel worker. On this laptop without mpirun, the exact same code runs safely in 1 process.",
+            )
 
     has_external_tick = use_openverse or use_wikimedia or use_reverse or use_auth_url or use_onion_lab
     if mode.startswith("Custom") and not cats and not files and not has_external_tick:
-        st.error("Custom scan: select at least one SIMULATED category, individual source, or live/onion source.")
+        st.error("Custom scan: pick at least one SIMULATED category/file or tick a live/onion source above.")
         return
 
     local_preview = (
@@ -528,29 +684,34 @@ def render_scan_section(user: dict) -> None:
         if mode.startswith("General")
         else [s for s in sources if s["source_category"] in cats or s["rel"] in files]
     )
-    active_labels = []
+    scope_badges = []
     if local_preview:
-        active_labels.append(f"{len(local_preview)} SIMULATED corpus files")
+        scope_badges.append(status_badge(f"{len(local_preview)} SIMULATED files", "simulated"))
     if use_openverse:
-        active_labels.append(OPENVERSE_LABEL)
+        scope_badges.append(source_label_badge(OPENVERSE_LABEL))
     if use_wikimedia:
-        active_labels.append(WIKIMEDIA_LABEL)
+        scope_badges.append(source_label_badge(WIKIMEDIA_LABEL))
     if use_reverse:
-        active_labels.append(REVERSE_IMAGE_LABEL)
+        scope_badges.append(source_label_badge(REVERSE_IMAGE_LABEL))
     if use_auth_url:
-        active_labels.append(AUTHORIZED_URL_LABEL)
+        scope_badges.append(source_label_badge(AUTHORIZED_URL_LABEL))
     if use_onion_lab:
-        active_labels.append(TOR_SOURCE_LABEL)
-    st.write(f"**Selected scope:** {', '.join(active_labels)}")
+        scope_badges.append(source_label_badge(TOR_SOURCE_LABEL))
     if inaccessible:
-        st.write(f"**Unavailable (demo):** `{inaccessible[0]}`")
+        scope_badges.append(status_badge(f"Demo unreachable: {inaccessible[0]}", "inaccessible"))
+
+    st.markdown(f"**Active scan scope:** {' '.join(scope_badges)}", unsafe_allow_html=True)
+
+    stepper_placeholder = st.empty()
 
     if st.button("Run scan", type="primary", disabled=query_fp is None):
+        # Stage 1: Fingerprint query & discover candidate lists
+        stepper_placeholder.markdown(render_scan_stepper_html(1), unsafe_allow_html=True)
+
         extra_candidates: list[dict] = []
         source_status_rows: list[dict] = []
         onion_banner: str | None = None
 
-        # 1. Optional Openverse discovery
         if use_openverse:
             disc = discover_openverse_candidates(openverse_kw, page_size=openverse_limit)
             source_status_rows.append({
@@ -576,7 +737,6 @@ def render_scan_section(user: dict) -> None:
                     "precheck_reason": disc["reason"],
                 })
 
-        # 2. Optional Wikimedia Commons discovery
         if use_wikimedia:
             disc_wm = discover_wikimedia_candidates(wikimedia_kw, limit=wikimedia_limit)
             source_status_rows.append({
@@ -602,7 +762,6 @@ def render_scan_section(user: dict) -> None:
                     "precheck_reason": disc_wm["reason"],
                 })
 
-        # 3. Optional Consented Reverse-Image Search (hard-blocks without mark + consent)
         if use_reverse:
             try:
                 disc_rev = discover_reverse_image_candidates(
@@ -615,6 +774,7 @@ def render_scan_section(user: dict) -> None:
                     vault_image_id=qinfo["vault_image_id"],
                 )
             except ReverseImageConsentError as exc:
+                stepper_placeholder.empty()
                 st.error(str(exc))
                 return
 
@@ -641,10 +801,10 @@ def render_scan_section(user: dict) -> None:
                     "precheck_reason": disc_rev["reason"],
                 })
 
-        # 4. Optional Authorized URL discovery (blocks & writes audit event without consent checkbox!)
         if use_auth_url:
             raw_urls = [u.strip() for line in auth_urls_text.splitlines() for u in line.split(",") if u.strip()]
             if not raw_urls:
+                stepper_placeholder.empty()
                 st.error(f"{AUTHORIZED_URL_LABEL}: enter at least one http/https URL.")
                 return
             try:
@@ -654,6 +814,7 @@ def render_scan_section(user: dict) -> None:
                     user=user["username"],
                 )
             except AuthorizationRequiredError as exc:
+                stepper_placeholder.empty()
                 st.error(str(exc))
                 return
             for p in disc_au["pages"]:
@@ -666,7 +827,6 @@ def render_scan_section(user: dict) -> None:
                 })
             extra_candidates.extend(disc_au["candidates"])
 
-        # 5. Optional Self-Hosted Onion Lab discovery
         if use_onion_lab:
             from crawler.tor_source import discover_onion_lab_candidates
 
@@ -712,8 +872,12 @@ def render_scan_section(user: dict) -> None:
                 extra_candidates=extra_candidates,
             )
         except ScanSelectionError as exc:
+            stepper_placeholder.empty()
             st.error(str(exc))
             return
+
+        # Stage 2: Split work across MPI ranks
+        stepper_placeholder.markdown(render_scan_stepper_html(2), unsafe_allow_html=True)
 
         scan_cats = sorted({s["source_category"] for s in scan_selected})
         scan_id = str(uuid.uuid4())
@@ -733,6 +897,7 @@ def render_scan_section(user: dict) -> None:
         extra_json_path: Path | None = None
         try:
             if launcher:
+                stepper_placeholder.markdown(render_scan_stepper_html(3), unsafe_allow_html=True)
                 args = [
                     "--query-sha",
                     query_fp["sha256"],
@@ -747,21 +912,30 @@ def render_scan_section(user: dict) -> None:
                     args += ["--extra-candidates-json", str(extra_json_path)]
                 if mode.startswith("Custom"):
                     args += ["--mode", "custom", "--categories", ",".join(cats), "--files", ",".join(files)]
-                with st.spinner(f"Running MPI scan on {n_ranks} ranks..."):
-                    res = run_via_subprocess(launcher, int(n_ranks), args)
+                res = run_via_subprocess(launcher, int(n_ranks), args)
+                stepper_placeholder.markdown(render_scan_stepper_html(4), unsafe_allow_html=True)
             else:
-                bar = st.progress(0.0, text="Scanning...")
+                stepper_placeholder.markdown(render_scan_stepper_html(3), unsafe_allow_html=True)
+                bar = st.progress(0.0, text="Comparing candidate fingerprints...")
+
+                def _on_prog(i: int, total_n: int) -> None:
+                    bar.progress(i / max(total_n, 1), text=f"Compared {i} of {total_n} candidates")
+                    if i == total_n:
+                        stepper_placeholder.markdown(render_scan_stepper_html(4), unsafe_allow_html=True)
+
                 res = run_search(
                     query_fp,
                     scan_selected,
                     CORPORA_DIR,
                     inaccessible,
-                    progress=lambda i, n: bar.progress(i / n, text=f"Scanned {i}/{n}"),
+                    progress=_on_prog,
                 )
+                bar.empty()
                 res["evaluation"] = evaluate(res)
                 res["execution"] = "in-process, 1 rank"
         except Exception as exc:
             append_event(user["username"], "scan_finish", {"scan_id": scan_id, "status": "error"})
+            stepper_placeholder.empty()
             st.error(f"Scan failed: {exc}")
             return
         finally:
@@ -789,8 +963,14 @@ def render_scan_section(user: dict) -> None:
             },
         )
 
+        # Stage 5: Deepfake check
+        stepper_placeholder.markdown(render_scan_stepper_html(5), unsafe_allow_html=True)
         run_detection_on_matches(user, scan_id, res, det_threshold)
+        stepper_placeholder.markdown(render_scan_stepper_html(5, completed=True), unsafe_allow_html=True)
         st.session_state["last_scan"] = res
+
+    elif "last_scan" in st.session_state:
+        stepper_placeholder.markdown(render_scan_stepper_html(5, completed=True), unsafe_allow_html=True)
 
     if "last_scan" in st.session_state:
         render_result(st.session_state["last_scan"])
@@ -798,14 +978,29 @@ def render_scan_section(user: dict) -> None:
 
 def main() -> None:
     init_db()
+    inject_theme("scan")
     render_environment_banners()
-    st.header("Scan SIMULATED & Optional Live / Self-Hosted Sources")
+
     user = render_auth_gate()
     if user is None:
-        st.info("Please sign in above to scan.")
         return
+
+    hero(
+        "3 · Parallel Scan & Deepfake Check",
+        "Find visual look-alikes across simulated and live collections, then score matches with our deepfake model.",
+        badge_text="STAGE 3 OF 4 · SEARCH & DETECT",
+    )
+    explainer(
+        "What this page does",
+        "Splits candidate images across worker processes to find exact copies or visual look-alikes (60%+ visual "
+        "similarity), then sends any matches to the deepfake classifier. Offline SIMULATED sources run by default; "
+        "public or authorized live sources are optional.",
+        next_page="pages/4_Results_Report.py",
+        next_label="Next step: 4 · Results →",
+    )
+
     render_seed_section()
-    st.divider()
+    st.write("")
     render_scan_section(user)
 
 

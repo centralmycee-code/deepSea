@@ -1,7 +1,8 @@
-"""Page 4: Metadata Forensics Dashboard, Evidence Package Builder & SIMULATED NCCIA Reporting."""
+"""Page 4: Plain-language forensic results, signed evidence ZIP, and SIMULATED NCCIA report."""
 
 from __future__ import annotations
 
+import html
 import uuid
 
 import streamlit as st
@@ -10,17 +11,36 @@ from deepguard.audit import append_event
 from deepguard.auth import render_auth_gate
 from deepguard.corpora import CORPORA_DIR
 from deepguard.db import init_db
-from deepguard.detector_cuda import SCORE_DISCLAIMER, detect_images
+from deepguard.detector_cuda import detect_images
 from deepguard.forensics import (
-    METADATA_LIMITATION_NOTE,
     build_evidence_package,
     get_nccia_complaint_url,
     inspect_candidate_forensics,
     simulate_nccia_submission,
 )
+from deepguard.theme import (
+    explainer,
+    hero,
+    inject_theme,
+    source_label_badge,
+    status_badge,
+    step_card,
+)
 from deepguard.ui import render_environment_banners
 
-st.set_page_config(page_title="DeepGuard — Forensics & NCCIA Report", page_icon="📦", layout="wide")
+st.set_page_config(page_title="DeepGuard — 4 · Results & NCCIA Report", page_icon="📦", layout="wide")
+
+_FLAG_PLAIN_TEXT = {
+    "missing_exif": "Camera metadata was stripped (common on social platforms or after manual scrubbing).",
+    "editing_software_present": "File header names an image editor or recompression tool.",
+    "modified_before_original": "Modified timestamp is earlier than original capture timestamp (clock/edit anomaly).",
+    "collected_before_original_capture": "Collection time predates EXIF capture timestamp.",
+    "missing_camera_model": "No camera make or model recorded.",
+    "missing_exif_timestamps": "No capture timestamp recorded in EXIF.",
+    "sha256_integrity_mismatch": "Stored SHA-256 seal does not match recomputed file bytes!",
+    "unreadable_file": "Image bytes could not be read.",
+    "corrupt_exif_or_image": "Corrupted EXIF header.",
+}
 
 
 def _quick_default_scan(user: dict) -> dict:
@@ -93,22 +113,62 @@ def _quick_default_scan(user: dict) -> dict:
     return res
 
 
+def _plain_match_sentence(f: dict) -> str:
+    sim = f.get("match_similarity_pct")
+    sim_txt = f"{sim:.1f}%" if isinstance(sim, (int, float)) else "unknown"
+    df_pct = f.get("deepfake_likelihood_pct")
+    df_lbl = f.get("deepfake_label") or "unscored"
+
+    if f.get("exact_sha256_match"):
+        first = f"This image is an exact byte-for-byte copy ({sim_txt} similar) of your reference photo."
+    else:
+        first = f"This image is {sim_txt} similar to your photo."
+
+    if isinstance(df_pct, (int, float)):
+        second = f"The model rates it {df_pct:.1f}% {df_lbl}. This is a model output, not proof."
+    else:
+        second = "No deepfake score was run on this non-matching preview item."
+
+    return f"{first} {second}"
+
+
 def main() -> None:
     init_db()
+    inject_theme("results")
     render_environment_banners()
-    st.header("Results Forensics, Evidence Package & NCCIA Report (SIMULATED)")
 
     user = render_auth_gate()
     if user is None:
-        st.info("Please sign in above to inspect forensic results and build an evidence package.")
         return
 
-    st.warning(f"⚠️ **{METADATA_LIMITATION_NOTE}**")
-    st.info(f"ℹ️ **{SCORE_DISCLAIMER}** All corpus sources and reporting steps are **SIMULATED**.")
+    hero(
+        "4 · Forensic Results, Evidence ZIP & NCCIA Report",
+        "Plain-English findings for every match, camera/editor metadata checks, and a user-reviewed simulated report.",
+        badge_text="STAGE 4 OF 4 · PROVE & REPORT",
+    )
+    explainer(
+        "What this page does",
+        "Translates each matched image into a plain-language summary, verifies its SHA-256 integrity seal, "
+        "checks hidden EXIF metadata (keeping GPS coordinates hidden by default), and packs your chosen "
+        "evidence into a verifiable ZIP file for a strictly SIMULATED NCCIA report.",
+        next_page="pages/2_Audit.py",
+        next_label="Verify on 2 · Audit →",
+    )
+
+    # Concise, readable spec-required disclaimers in one clean card
+    st.markdown(
+        '<div class="dg-card">'
+        f"{status_badge('Important Disclaimers', 'warning')} &nbsp; "
+        "<strong>Model score:</strong> 0–100% likelihood is a model output, not % of edited pixels and not proof. · "
+        "<strong>60% match cutoff:</strong> project screening rule, not an identity match. · "
+        "<strong>Metadata:</strong> EXIF can be stripped or forged and cannot prove uploader identity or location."
+        "</div>",
+        unsafe_allow_html=True,
+    )
 
     scan = st.session_state.get("last_scan")
     if scan is None:
-        st.info("No active scan in this session yet. Run a scan on **3_Scan** or run the seeded demo scan below.")
+        st.info("No scan results in this session yet. Run a custom scan on 3 · Scan or load the demo scan below.")
         if st.button("Load Seeded Query A Scan & Assessment (SIMULATED)", type="primary"):
             st.session_state["last_scan"] = _quick_default_scan(user)
             st.rerun()
@@ -116,7 +176,7 @@ def main() -> None:
 
     det = scan.get("detection") or {}
     if det.get("banner"):
-        st.warning(f"⚠️ {det['banner']}")
+        st.caption(f"Compute note: {det['banner']} · Active model: `{det.get('model_name')}`")
 
     qualifying = [r for r in scan["results"] if r.get("qualifies") and r.get("status") == "match"]
     col_gps, col_extra = st.columns(2)
@@ -124,11 +184,13 @@ def main() -> None:
         authorized_gps = st.checkbox(
             "Authorized evidence handling — reveal synthetic GPS coordinates (SIMULATED data only)",
             value=False,
+            help="Privacy rule: DeepGuard reports only whether a GPS tag is present and hides coordinates unless explicitly authorized.",
         )
     with col_extra:
         include_gps_demo = st.checkbox(
-            "Also preview deep_web/case4_genuine.jpg in forensics table (demos synthetic GPS tag)",
+            "Also preview deep_web/case4_genuine.jpg (demonstrates synthetic GPS tag redaction)",
             value=False,
+            help="Adds the seeded genuine test image (which carries synthetic GPS coordinates) to the forensic cards below.",
         )
 
     preview_candidates = list(qualifying)
@@ -138,7 +200,7 @@ def main() -> None:
             preview_candidates.append(extra)
 
     if not preview_candidates:
-        st.info("Current scan produced 0 qualifying matches. Run a scan with matches on **3_Scan** first.")
+        st.info("Your last scan had 0 qualifying matches. Run a scan with matches on 3 · Scan first.")
         return
 
     forensic_rows = [
@@ -146,54 +208,88 @@ def main() -> None:
         for c in preview_candidates
     ]
 
-    st.subheader("1. Results & Metadata Forensics Dashboard (SIMULATED sources)")
-    dashboard_table = [
-        {
-            "source_label": f["source_label"],
-            "candidate_id": f["candidate_id"],
-            "source_category": f["source_category"],
-            "source_ref": f["source_ref"],
-            "match_similarity_pct": f["match_similarity_pct"],
-            "deepfake_likelihood_pct": f["deepfake_likelihood_pct"],
-            "deepfake_label": f["deepfake_label"],
-            "detector_device": f["detector_device"],
-            "integrity_status": f["integrity_status"],
-            "camera_model": f["exif"]["camera_model"] or "—",
-            "editing_software": f["exif"]["editing_software"] or "—",
-            "exif_original_ts": f["exif"]["datetime_original"] or "—",
-            "collected_at": f["collected_at"],
-            "gps_present": f["gps_present"],
-            "gps_coordinates": f["gps_display"],
-            "forensic_flags": f["flag_summary"],
-            "sha256": f["recomputed_sha256"],
-        }
-        for f in forensic_rows
-    ]
-    st.dataframe(dashboard_table, width="stretch", hide_index=True)
+    step_card(
+        "1",
+        f"Plain-Language Match & Metadata Findings ({len(forensic_rows)} {'item' if len(forensic_rows) == 1 else 'items'})",
+        "Each card explains how closely the candidate matches your photo, what the deepfake model scored, "
+        "whether the file's SHA-256 seal is intact, and whether camera metadata looks clean or edited.",
+        badge_html=status_badge("Forensic Review", "ok"),
+    )
 
-    with st.expander("Detailed EXIF & SHA-256 Integrity Verification per Item", expanded=False):
-        for f in forensic_rows:
-            st.markdown(
-                f"**`{f['candidate_id']}`** (`SIMULATED` — `{f['source_category']}`: `{f['source_ref']}`)\n"
-                f"- **Match Score / Deepfake Likelihood:** `{f['match_similarity_pct']}%` / "
-                f"`{f['deepfake_likelihood_pct']}%` (`{f['deepfake_label']}`, model `{f['detector_model']}` on `{f['detector_device']}`)\n"
-                f"- **Integrity Check:** `{f['integrity_status']}`  \n"
-                f"  Stored SHA-256: `{f['stored_sha256']}`  \n"
-                f"  Recomputed SHA-256: `{f['recomputed_sha256']}`\n"
-                f"- **EXIF:** Make=`{f['exif']['camera_make']}` | Model=`{f['exif']['camera_model']}` | "
-                f"Software=`{f['exif']['editing_software']}` | Original=`{f['exif']['datetime_original']}` | "
-                f"Modified=`{f['exif']['datetime_modified']}`\n"
-                f"- **GPS Tag Present:** `{f['gps_present']}` (`{f['gps_display']}`)\n"
-                f"- **Forensic Flags:** `{f['flag_summary']}`"
-            )
-            st.divider()
+    for f in forensic_rows:
+        sentence = _plain_match_sentence(f)
+        src_pill = source_label_badge(f["source_label"])
+        int_pill = status_badge("SHA-256 VERIFIED", "ok") if f["integrity_ok"] else status_badge("SEAL MISMATCH", "error")
+        lbl = str(f.get("deepfake_label") or "")
+        df_kind = "error" if "manipulated" in lbl else ("warning" if "uncertain" in lbl else "ok")
+        df_pill = status_badge(lbl, df_kind) if lbl else ""
+        gps_pill = (
+            status_badge(f"GPS: {f['gps_display']}", "warning")
+            if f["gps_present"]
+            else status_badge("GPS: not present", "neutral")
+        )
 
-    st.subheader("2. Build Tamper-Evident Evidence Package (.zip)")
+        flag_notes = [_FLAG_PLAIN_TEXT.get(fl, fl) for fl in f["flags"]]
+        flag_line = " · ".join(flag_notes) if flag_notes else "No metadata anomalies flagged."
+
+        st.markdown(
+            f'<div class="dg-card">'
+            f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.45rem;margin-bottom:0.45rem;">'
+            f"<div><strong><code>{html.escape(str(f['candidate_id']))}</code></strong> &nbsp; "
+            f"<span style='font-size:0.84rem;'>({html.escape(str(f['source_category']))} · "
+            f"<code>{html.escape(str(f['source_ref']))}</code>)</span></div>"
+            f"<div>{src_pill} {int_pill} {df_pill} {gps_pill}</div>"
+            f"</div>"
+            f'<p style="font-size:1.02rem;font-weight:700;margin:0.2rem 0 0.45rem 0;color:#2D0000;">'
+            f"{html.escape(sentence)}</p>"
+            f'<div style="font-size:0.86rem;color:#2D0000;">'
+            f"<strong>Camera / Software:</strong> {html.escape(f['exif']['camera_model'] or 'none')} / "
+            f"{html.escape(f['exif']['editing_software'] or 'none')} &nbsp;·&nbsp; "
+            f"<strong>Captured:</strong> {html.escape(f['exif']['datetime_original'] or 'not recorded')} &nbsp;·&nbsp; "
+            f"<strong>Collected:</strong> {html.escape(str(f['collected_at'] or '—'))}<br/>"
+            f"<strong>Metadata check:</strong> {html.escape(flag_line)}"
+            f"</div></div>",
+            unsafe_allow_html=True,
+        )
+
+    with st.expander("View Tabular Forensic Summary & Full SHA-256 Seals", expanded=False):
+        dashboard_table = [
+            {
+                "source_label": f["source_label"],
+                "candidate_id": f["candidate_id"],
+                "source_category": f["source_category"],
+                "source_ref": f["source_ref"],
+                "match_similarity_pct": f["match_similarity_pct"],
+                "deepfake_likelihood_pct": f["deepfake_likelihood_pct"],
+                "deepfake_label": f["deepfake_label"],
+                "detector_device": f["detector_device"],
+                "integrity_status": f["integrity_status"],
+                "camera_model": f["exif"]["camera_model"] or "—",
+                "editing_software": f["exif"]["editing_software"] or "—",
+                "exif_original_ts": f["exif"]["datetime_original"] or "—",
+                "gps_present": f["gps_present"],
+                "gps_coordinates": f["gps_display"],
+                "forensic_flags": f["flag_summary"],
+                "sha256": f["recomputed_sha256"],
+            }
+            for f in forensic_rows
+        ]
+        st.dataframe(dashboard_table, width="stretch", hide_index=True)
+
+    st.write("")
+    step_card(
+        "2",
+        "Build Tamper-Evident Evidence Package (.zip)",
+        "Bundles the matched candidate images, source URLs, EXIF forensics, model limitations, hash-linked "
+        "audit ledger (with zero private vault photos), and a per-file SHA-256 manifest.",
+        badge_html=status_badge("Local In-Memory ZIP", "ok"),
+    )
     selectable_ids = [c["rel"] for c in qualifying]
     chosen_ids = st.multiselect(
-        "Qualifying matches to include in evidence package",
+        "Select qualifying matches to package",
         options=selectable_ids,
         default=selectable_ids,
+        help="Only these matched items are placed inside the ZIP archive; your private encrypted vault photos are never exported.",
     )
     chosen_candidates = [c for c in qualifying if c["rel"] in chosen_ids]
 
@@ -213,11 +309,22 @@ def main() -> None:
     if pkg_bundle:
         summary = pkg_bundle["summary"]
         st.success(
-            f"Built evidence package **`{summary['package_id']}`** "
-            f"(`{summary['zip_size_bytes']} bytes`, ZIP SHA-256: `{summary['package_sha256']}`)."
+            f"Evidence package `{summary['package_id']}` ready (`{summary['zip_size_bytes']:,} bytes`, "
+            f"ZIP SHA-256: `{summary['package_sha256'][:24]}...`)."
         )
-        st.write("**Package Manifest (`manifest.json` — per-file SHA-256)**")
-        st.dataframe(summary["manifest"]["files"], width="stretch", hide_index=True)
+        st.dataframe(
+            summary["manifest"]["files"],
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "path": st.column_config.TextColumn("File inside ZIP"),
+                "size_bytes": st.column_config.NumberColumn("Size (bytes)"),
+                "sha256": st.column_config.TextColumn(
+                    "SHA-256 Integrity Seal",
+                    help="Exact digest of this file inside manifest.json so an investigator can verify nothing was altered.",
+                ),
+            },
+        )
 
         c_dl, c_rep = st.columns(2)
         with c_dl:
@@ -228,7 +335,7 @@ def main() -> None:
                 mime="application/zip",
             )
         with c_rep:
-            if st.button("Report to NCCIA"):
+            if st.button("Report to NCCIA", type="primary"):
                 st.session_state["nccia_review_open"] = True
 
     if pkg_bundle and st.session_state.get("nccia_review_open"):
@@ -236,35 +343,34 @@ def main() -> None:
         manifest = summary["manifest"]
         nccia_url, is_placeholder = get_nccia_complaint_url()
 
-        st.divider()
-        st.subheader("3. User Review & Consent — Report to NCCIA (SIMULATED)")
-        st.warning(
-            "**SIMULATED SUBMISSION ONLY:** DeepGuard never transmits files or requests over the network. "
-            "Review the exact contents of your evidence package below before confirming."
+        st.write("")
+        step_card(
+            "3",
+            "Review & Confirm SIMULATED NCCIA Report",
+            "Check every file included in your evidence package below. Nothing is ever sent over the internet—"
+            "confirming records a SIMULATED submission receipt in your local audit chain.",
+            badge_html=status_badge("SIMULATED · No Network Upload", "simulated"),
         )
 
         st.markdown(
-            f"- **Package ID:** `{summary['package_id']}`\n"
-            f"- **ZIP Archive SHA-256:** `{summary['package_sha256']}` (`{summary['zip_size_bytes']} bytes`)\n"
-            f"- **Included Candidate Images:** `{summary['candidate_count']}` (`SIMULATED` corpus matches only; "
-            f"no private vault blobs or vault filenames are included in `audit_ledger.json`)\n"
-            f"- **Raw Synthetic GPS Included:** `{'Yes (authorized toggle enabled)' if summary['raw_gps_included'] else 'No (redacted by default)'}`\n"
-            f"- **Audit Ledger Integrity (`verify_chain`):** `{'VERIFIED OK' if manifest['audit_chain_ok'] else 'BROKEN'}`"
+            f"- **Package ID:** `{summary['package_id']}` · **Archive Seal (`SHA-256`):** `{summary['package_sha256']}`\n"
+            f"- **Matched Images Included:** `{summary['candidate_count']}` (no private vault blobs or vault filenames in `audit_ledger.json`)\n"
+            f"- **Raw Synthetic GPS Coordinates:** `{'Included (authorized toggle ON)' if summary['raw_gps_included'] else 'Redacted (hidden by default)'}`\n"
+            f"- **Audit Chain Verification:** `{'VERIFIED OK' if manifest['audit_chain_ok'] else 'BROKEN'}`"
         )
 
-        st.write("**Exact files packaged in this ZIP:**")
         st.dataframe(manifest["files"], width="stretch", hide_index=True)
 
-        st.markdown(f"**Official NCCIA (Pakistan) Complaint Channel:** [{nccia_url}]({nccia_url})")
+        st.markdown(f"**Official NCCIA (Pakistan) Complaint Portal Link:** [{nccia_url}]({nccia_url})")
         if is_placeholder:
             st.caption(
-                "Note: URL is currently set to the configured placeholder (`NCCIA_COMPLAINT_URL` / "
-                "`DEEPGUARD_NCCIA_URL`) — TODO: verify official NCCIA portal URL before live reference."
+                "Configured URL placeholder (`NCCIA_COMPLAINT_URL` / `DEEPGUARD_NCCIA_URL`) — "
+                "TODO: verify official NCCIA complaint portal URL before final live demonstration."
             )
 
         consent = st.checkbox(
-            "I have reviewed every file, source reference, and limitation notice in this package and "
-            "explicitly consent to recording a SIMULATED NCCIA submission (no external transmission).",
+            "I have reviewed every packaged file and limitation note above and consent to recording a "
+            "SIMULATED NCCIA submission locally (zero external transmission).",
             key="nccia_explicit_consent",
         )
         if st.button("Confirm SIMULATED Submission to NCCIA", type="primary", disabled=not consent):
@@ -277,10 +383,14 @@ def main() -> None:
 
         receipt = st.session_state.get("nccia_receipt")
         if receipt:
-            st.success(
-                f"**[SIMULATED]** Submission recorded locally — Receipt `{receipt['receipt_id']}` at "
-                f"`{receipt['submitted_at_utc']}` (`transmitted_over_network={receipt['transmitted_over_network']}`). "
-                "Audit event `report` appended to hash chain."
+            st.markdown(
+                f'<div class="dg-reg-ok">'
+                f"{status_badge('SIMULATED', 'simulated')} "
+                f"<span>Receipt <code>{html.escape(receipt['receipt_id'])}</code> logged at "
+                f"<code>{html.escape(receipt['submitted_at_utc'])}</code> "
+                f"(<code>transmitted_over_network=False</code>). Audit event <code>report</code> appended.</span>"
+                f"</div>",
+                unsafe_allow_html=True,
             )
 
 
