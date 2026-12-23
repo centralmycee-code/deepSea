@@ -55,7 +55,7 @@ DeepGuard **never** crawls, indexes, or connects to real third-party dark-web or
    - Qualifying by `similarity >= 60%` (`100 * (1 - HammingDistance / 64)`) is an **educational project screening rule, not an identity match** and not proof of copyright or personal-image misuse.
 2. **Deepfake Classifier (`dima806/deepfake_vs_real_image_detection`)**:
    - The `0–100%` deepfake likelihood is a model softmax output (`P(Fake)`), **not** the percentage of manipulated pixels and **not** proof of authenticity or manipulation.
-   - See [MODEL_CARD.md](file:///d:/deepSea/docs/MODEL_CARD.md) for full architecture, Numba CUDA preprocessing kernel notes, concept-drift caveats, and why synthetic non-face Pillow images are for pipeline verification rather than face-detection accuracy.
+   - See [MODEL_CARD.md](file:///d:/deepSea/docs/MODEL_CARD.md) for full architecture, CuPy RawKernel (CUDA C) preprocessing notes, concept-drift caveats, and why synthetic non-face Pillow images are for pipeline verification rather than face-detection accuracy.
 3. **EXIF & File Metadata**:
    - EXIF fields (`Software`, `Model`, `DateTimeOriginal`, `GPSInfo`) are routinely stripped or rewritten by messaging apps, websites, and editors, and **cannot establish uploader identity or physical location**.
    - Raw GPS coordinates are hidden by default (only tag presence is shown unless authorized evidence handling is explicitly toggled on synthetic demo data).

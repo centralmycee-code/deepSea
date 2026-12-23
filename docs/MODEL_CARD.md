@@ -25,21 +25,21 @@ Unreadable, corrupted, or unsupported image formats (anything outside `PNG`, `JP
 
 ---
 
-## 2. Numba CUDA Preprocessing Kernel (`deepguard/detector_cuda.py`)
+## 2. CuPy RawKernel CUDA C Preprocessing (`deepguard/detector_cuda.py`)
 
-Before ViT classification, variable-resolution RGB images must be bilinearly resized to `224 x 224` and channel-normalized into a contiguous `NCHW` `float32` batch tensor. DeepGuard implements this in `_resize_normalize_cuda_kernel` using `numba.cuda`.
+Before ViT classification, variable-resolution RGB images must be bilinearly resized to `224 x 224` and channel-normalized into a contiguous `NCHW` `float32` batch tensor. DeepGuard implements this as a CUDA C kernel (`resize_normalize_bilinear`) compiled and launched via `cupy.RawKernel`.
 
 ### Batch Packing & Memory Transfers
 
 1. **Host Packing (`pack_rgb_batch`)**:
    - Because candidate images have different resolutions `(H_b, W_b, 3)`, all decoded RGB `uint8` arrays in the batch are concatenated into one flat 1D buffer `packed_rgb` (`uint8`) accompanied by an `int64` metadata table `img_meta` of shape `(B, 3)` storing `[in_h, in_w, byte_offset]` per image.
 2. **Host-to-Device (`H2D`)**:
-   - `d_packed = cuda.to_device(packed_rgb)`
-   - `d_meta = cuda.to_device(img_meta)`
-   - `d_mean = cuda.to_device(mean_f32)` and `d_std = cuda.to_device(std_f32)`
-   - `d_out = cuda.device_array((B, 3, 224, 224), dtype=np.float32)` allocated on device.
+   - `d_packed = cp.asarray(packed_rgb, dtype=cp.uint8)`
+   - `d_meta = cp.asarray(img_meta.ravel(), dtype=cp.int64)`
+   - `d_mean = cp.asarray(mean_f32, dtype=cp.float32)` and `d_std = cp.asarray(std_f32, dtype=cp.float32)`
+   - `d_out = cp.empty((B, 3, 224, 224), dtype=cp.float32)` allocated on device.
 3. **Device-to-Host (`D2H`)**:
-   - After kernel execution, `host_out = d_out.copy_to_host()` copies the `(B, 3, 224, 224)` normalized `float32` array from GPU global memory to host RAM.
+   - After explicit `kernel(grid, block, (...))` launch, `host_out = cp.asnumpy(d_out)` copies the `(B, 3, 224, 224)` normalized `float32` array from GPU global memory to host RAM.
    - During PyTorch CUDA inference (`infer_batch_torch`), `torch.from_numpy(batch_nchw).to("cuda")` transfers the normalized tensor H2D into PyTorch's CUDA tensor memory, runs ViT forward + `softmax`, and transfers the `B` scalar probabilities D2H via `.to("cpu").numpy()`.
 
 ### Grid & Block Configuration (and Why)
@@ -54,10 +54,16 @@ Before ViT classification, variable-resolution RGB images must be bilinearly res
 
 ### Synchronization Points
 
-- **Numba CUDA preprocessing**:
-  - `numba.cuda.synchronize()` is called **before** starting the preprocessing timer and **immediately after** `d_out.copy_to_host()`, ensuring asynchronous H2D copies, kernel execution, and D2H copies have completely finished on the GPU before elapsed time is recorded.
+- **CuPy RawKernel CUDA C preprocessing**:
+  - `cupy.cuda.runtime.deviceSynchronize()` is called **before** starting the preprocessing timer and **immediately after** `cp.asnumpy(d_out)`, ensuring asynchronous H2D copies, kernel execution, and D2H copies have completely finished on the GPU before elapsed time is recorded.
 - **PyTorch CUDA inference**:
   - `torch.cuda.synchronize()` is called **before** starting the inference timer and **after** `.to("cpu").numpy()`, ensuring asynchronous CUDA kernel launches and H2D/D2H transfers are fully accounted for in wall-clock timing.
+
+### GPU Status & Fallback Honesty
+
+- GPU availability is determined strictly by `torch.cuda.is_available()` (PyTorch CUDA inference).
+- If PyTorch CUDA inference is available but only the CuPy `RawKernel` backend fails (missing package or runtime compile error), the **real exception text** is shown in the banner and preprocessing is explicitly labeled **`CPU`** (`preprocess_device = "cpu"`), never GPU.
+- When `torch`/`transformers` are not installed, DeepGuard never substitutes a heuristic (e.g., ELA) score; items are reported explicitly as `unavailable`.
 
 ---
 

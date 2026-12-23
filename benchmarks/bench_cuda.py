@@ -1,10 +1,10 @@
-"""CPU vs CUDA GPU benchmark for deepfake preprocessing (Numba CUDA) & ViT inference.
+"""CPU vs CUDA GPU benchmark for deepfake preprocessing (CuPy RawKernel) & ViT inference.
 
 Requirements enforced:
 - Uses the exact same images for CPU and GPU.
-- Runs an untimed warm-up pass before timed trials (compiles Numba PTX & caches weights).
+- Runs an untimed warm-up pass before timed trials (compiles CuPy CUDA C kernel & caches weights).
 - Runs at least 3 timed trials, recording median times for:
-    (a) preprocessing (including H2D and D2H transfers + cuda.synchronize())
+    (a) preprocessing (including H2D and D2H transfers + cupy.cuda.runtime.deviceSynchronize())
     (b) inference     (including H2D and D2H transfers + torch.cuda.synchronize())
 - Uses data/eval_samples/ if present (and reports real/fake accuracy when organized under
   real/ and fake/ subfolders), otherwise uses the qualifying scan matches from data/corpora/.
@@ -93,17 +93,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if not has_cuda_gpu() or not has_torch_transformers():
         print(
-            "ERROR: No CUDA GPU (or torch/numba/transformers GPU stack) detected on this machine.\n"
+            "ERROR: No CUDA GPU (or torch/transformers GPU stack) detected on this machine.\n"
             "benchmarks/bench_cuda.py requires a real NVIDIA CUDA GPU and refuses to write "
             "fabricated or copied benchmark numbers. Run this script on Google Colab (T4 GPU).",
             file=sys.stderr,
         )
         return 1
 
-    import numba  # type: ignore[import-not-found]
+    try:
+        import cupy as cp  # type: ignore[import-not-found]
+    except Exception as exc:
+        print(
+            f"ERROR: CuPy RawKernel backend failed to import ({exc.__class__.__name__}: {exc}).\n"
+            "Install cupy-cuda12x from requirements-gpu.txt before running the GPU preprocessing benchmark.",
+            file=sys.stderr,
+        )
+        return 1
+
     import numpy as np
     import torch  # type: ignore[import-not-found]
-    from numba import cuda  # type: ignore[import-not-found]
 
     eval_items = _collect_eval_samples()
     if eval_items:
@@ -136,11 +144,19 @@ def main(argv: list[str] | None = None) -> int:
         f"unique={len(decoded_rgbs)} repeat=x{repeat} batch={batch_size} trials={args.trials}"
     )
 
-    # ---- Untimed warm-up (compiles Numba CUDA PTX + loads HF ViT weights on CPU and CUDA)
+    # ---- Untimed warm-up (compiles CuPy CUDA C RawKernel + loads HF ViT weights on CPU and CUDA)
     cpu_warm = preprocess_batch_cpu(batch_rgbs)
     cpu_scores_warm, _ = infer_batch_torch(cpu_warm, device_str="cpu", model_id=HF_MODEL_ID)
 
-    gpu_warm, warm_meta = preprocess_batch_cuda(batch_rgbs)
+    try:
+        gpu_warm, warm_meta = preprocess_batch_cuda(batch_rgbs)
+    except Exception as exc:
+        print(
+            f"ERROR: CuPy RawKernel execution failed ({exc.__class__.__name__}: {exc}).\n"
+            "Refusing to label CPU preprocessing as GPU preprocessing.",
+            file=sys.stderr,
+        )
+        return 1
     gpu_scores_warm, _ = infer_batch_torch(gpu_warm, device_str="cuda", model_id=HF_MODEL_ID)
 
     max_preproc_diff = float(np.max(np.abs(cpu_warm - gpu_warm)))
@@ -161,10 +177,11 @@ def main(argv: list[str] | None = None) -> int:
     gpu_pre_ms: list[float] = []
     gpu_inf_ms: list[float] = []
     for _ in range(args.trials):
-        cuda.synchronize()
+        cp.cuda.runtime.deviceSynchronize()
         torch.cuda.synchronize()
         t0 = time.perf_counter()
         g_batch, kmeta = preprocess_batch_cuda(batch_rgbs)
+        cp.cuda.runtime.deviceSynchronize()
         torch.cuda.synchronize()
         gpu_pre_ms.append((time.perf_counter() - t0) * 1000.0)
 
@@ -252,7 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         f"PyTorch Device Name:       {torch.cuda.get_device_name(0)}",
         f"PyTorch Version:           {torch.__version__}",
         f"CUDA Runtime Version:      {torch.version.cuda}",
-        f"Numba Version:             {numba.__version__}",
+        f"CuPy Version:              {cp.__version__}",
+        f"Kernel Backend:            {warm_meta.get('backend', 'CuPy RawKernel (CUDA C)')}",
         f"HF Classifier Model:       {HF_MODEL_ID}",
         f"Kernel Grid / Block:       grid={warm_meta.get('grid')} block={warm_meta.get('block')}",
         f"H2D / D2H Preprocess Bytes:{warm_meta.get('h2d_bytes')} / {warm_meta.get('d2h_bytes')}",

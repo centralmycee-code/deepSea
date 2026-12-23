@@ -1,6 +1,6 @@
-"""CUDA-accelerated deepfake image assessment with Numba preprocessing and PyTorch HF ViT.
+"""CUDA-accelerated deepfake image assessment with CuPy RawKernel preprocessing and PyTorch HF ViT.
 
-All heavy dependencies (``numba``, ``torch``, ``transformers``) are lazy-imported inside
+All heavy dependencies (``cupy``, ``torch``, ``transformers``) are lazy-imported inside
 functions so the Streamlit app starts fast on a CPU-only laptop.
 
 Pipeline architecture
@@ -11,19 +11,19 @@ Pipeline architecture
    the rest of the batch.
 
 2. Batch preprocessing (resize to 224x224 + mean/std normalization to NCHW float32):
-   * GPU path (``preprocess_batch_cuda``):
+   * GPU path (``preprocess_batch_cuda`` — CuPy ``RawKernel``, CUDA C source):
      - Host-to-device (H2D): Variable-size RGB images are concatenated into a flat 1D
        ``uint8`` buffer ``packed_rgb`` alongside an ``int64`` metadata array
        ``img_meta[b] = [H_b, W_b, byte_offset_b]``, then copied to GPU global memory
-       via ``numba.cuda.to_device``.
+       via ``cupy.asarray``.
      - Kernel configuration: ``block = (16, 16, 1)`` (256 threads = 8 warps per block)
        and ``grid = (ceil(out_w / 16), ceil(out_h / 16), batch_size)`` = ``(14, 14, B)``
        for ``224x224``. Mapping ``threadIdx.x -> ox`` (innermost ``W`` axis of ``NCHW``)
        gives coalesced stride-1 global memory writes per warp.
-     - Synchronization & Device-to-host (D2H): ``d_out.copy_to_host()`` transfers the
+     - Synchronization & Device-to-host (D2H): ``cupy.asnumpy(d_out)`` transfers the
        normalized ``(B, 3, 224, 224)`` ``float32`` tensor back to host memory, followed
-       by ``numba.cuda.synchronize()`` so all kernel + D2H work is complete before
-       timing stops.
+       by ``cupy.cuda.runtime.deviceSynchronize()`` so all kernel + D2H work is complete
+       before timing stops.
    * CPU path (``preprocess_batch_cpu``):
      - Vectorized NumPy implementation of the exact same pixel-center bilinear
        interpolation and ``(pixel / 255.0 - mean) / std`` formula.
@@ -31,12 +31,12 @@ Pipeline architecture
 3. Deepfake classification:
    * Pretrained Hugging Face Vision Transformer:
      ``dima806/deepfake_vs_real_image_detection`` (Apache-2.0, ViT-Base 224x224).
-   * GPU path runs on ``torch.device("cuda")`` with ``torch.cuda.synchronize()`` around
-     H2D tensor upload, forward pass, softmax, and D2H probability readout.
-   * CPU path runs the same HF model on ``torch.device("cpu")`` when ``torch`` and
-     ``transformers`` are installed, or falls back to a deterministic Error-Level /
-     high-frequency residual heuristic (explicitly labeled as a non-neural CPU fallback)
-     on lightweight CPU environments where ``requirements-gpu.txt`` is not installed.
+   * GPU status is strictly ``torch.cuda.is_available()`` (inference on GPU).
+   * If GPU inference is available but only the CuPy kernel backend fails, the real
+     exception text is shown in the banner and preprocessing is explicitly labeled CPU
+     (never GPU).
+   * If ``torch``/``transformers`` are unavailable, no heuristic score is substituted:
+     results are reported explicitly as ``unavailable`` with an error reason.
    * CPU outputs are NEVER labeled as GPU outputs.
 """
 
@@ -67,18 +67,86 @@ SCORE_DISCLAIMER = (
     "of manipulated pixels and NOT proof of authenticity or manipulation."
 )
 
+# CUDA C source compiled via cupy.RawKernel (explicit 3D grid/block launch)
+_RESIZE_NORMALIZE_CUDA_SRC = r"""
+extern "C" __global__
+void resize_normalize_bilinear(
+    const unsigned char* __restrict__ d_packed,
+    const long long* __restrict__ d_meta,
+    const float* __restrict__ d_mean,
+    const float* __restrict__ d_std,
+    const int batch_size,
+    const int out_h,
+    const int out_w,
+    float* __restrict__ d_out
+) {
+    int ox = blockIdx.x * blockDim.x + threadIdx.x;
+    int oy = blockIdx.y * blockDim.y + threadIdx.y;
+    int b  = blockIdx.z;
+
+    if (b >= batch_size || oy >= out_h || ox >= out_w) {
+        return;
+    }
+
+    long long in_h   = d_meta[b * 3 + 0];
+    long long in_w   = d_meta[b * 3 + 1];
+    long long offset = d_meta[b * 3 + 2];
+
+    float fy = (oy + 0.5f) * ((float)in_h / (float)out_h) - 0.5f;
+    if (fy < 0.0f) {
+        fy = 0.0f;
+    } else if (fy > (float)(in_h - 1)) {
+        fy = (float)(in_h - 1);
+    }
+
+    float fx = (ox + 0.5f) * ((float)in_w / (float)out_w) - 0.5f;
+    if (fx < 0.0f) {
+        fx = 0.0f;
+    } else if (fx > (float)(in_w - 1)) {
+        fx = (float)(in_w - 1);
+    }
+
+    long long y0 = (long long)floorf(fy);
+    long long x0 = (long long)floorf(fx);
+    long long y1 = (y0 + 1 < in_h) ? (y0 + 1) : y0;
+    long long x1 = (x0 + 1 < in_w) ? (x0 + 1) : x0;
+
+    float wy = fy - (float)y0;
+    float wx = fx - (float)x0;
+
+    long long base00 = offset + (y0 * in_w + x0) * 3;
+    long long base01 = offset + (y0 * in_w + x1) * 3;
+    long long base10 = offset + (y1 * in_w + x0) * 3;
+    long long base11 = offset + (y1 * in_w + x1) * 3;
+
+    long long plane_size = (long long)out_h * (long long)out_w;
+    long long out_base   = (long long)b * 3 * plane_size + (long long)oy * out_w + ox;
+
+    for (int c = 0; c < 3; ++c) {
+        float p00 = (float)d_packed[base00 + c];
+        float p01 = (float)d_packed[base01 + c];
+        float p10 = (float)d_packed[base10 + c];
+        float p11 = (float)d_packed[base11 + c];
+
+        float top = (1.0f - wx) * p00 + wx * p01;
+        float bot = (1.0f - wx) * p10 + wx * p11;
+        float val = ((1.0f - wy) * top + wy * bot) / 255.0f;
+        d_out[out_base + (long long)c * plane_size] = (val - d_mean[c]) / d_std[c];
+    }
+}
+"""
+
 _CUDA_BLOCK_2D = (16, 16, 1)
-_CACHED_CUDA_KERNEL = None
+_CACHED_CUPY_KERNEL = None
 _CACHED_HF_MODELS: dict[tuple[str, str], tuple[object, int]] = {}
 
 
 def has_cuda_gpu() -> bool:
-    """Return True only if both PyTorch CUDA and Numba CUDA detect a working GPU."""
+    """Return True iff PyTorch CUDA is available (GPU inference status)."""
     try:
         import torch  # type: ignore[import-not-found]
-        from numba import cuda  # type: ignore[import-not-found]
 
-        return bool(torch.cuda.is_available() and cuda.is_available())
+        return bool(torch.cuda.is_available())
     except Exception:
         return False
 
@@ -135,7 +203,7 @@ def preprocess_batch_cpu(
     mean: tuple[float, float, float] = IMAGE_MEAN,
     std: tuple[float, float, float] = IMAGE_STD,
 ) -> np.ndarray:
-    """Vectorized CPU bilinear resize + normalization matching the Numba CUDA kernel."""
+    """Vectorized CPU bilinear resize + normalization matching the CuPy CUDA C kernel."""
     out_h, out_w = int(out_size[0]), int(out_size[1])
     batch = len(rgb_images)
     out = np.empty((batch, 3, out_h, out_w), dtype=np.float32)
@@ -149,99 +217,41 @@ def preprocess_batch_cpu(
 
     for b, img in enumerate(rgb_images):
         in_h, in_w, _ = img.shape
-        fy = np.clip((oy + 0.5) * (in_h / out_h) - 0.5, 0.0, float(in_h - 1))
-        fx = np.clip((ox + 0.5) * (in_w / out_w) - 0.5, 0.0, float(in_w - 1))
+        fy = np.clip((oy + 0.5) * (np.float32(in_h) / np.float32(out_h)) - np.float32(0.5), 0.0, float(in_h - 1))
+        fx = np.clip((ox + 0.5) * (np.float32(in_w) / np.float32(out_w)) - np.float32(0.5), 0.0, float(in_w - 1))
 
         y0 = np.floor(fy).astype(np.int64)
         x0 = np.floor(fx).astype(np.int64)
         y1 = np.minimum(y0 + 1, in_h - 1)
         x1 = np.minimum(x0 + 1, in_w - 1)
 
-        wy = (fy - y0).reshape(out_h, 1, 1)
-        wx = (fx - x0).reshape(1, out_w, 1)
+        wy = (fy - y0.astype(np.float32)).reshape(out_h, 1, 1)
+        wx = (fx - x0.astype(np.float32)).reshape(1, out_w, 1)
 
         p00 = img[y0[:, None], x0[None, :]].astype(np.float32)
         p01 = img[y0[:, None], x1[None, :]].astype(np.float32)
         p10 = img[y1[:, None], x0[None, :]].astype(np.float32)
         p11 = img[y1[:, None], x1[None, :]].astype(np.float32)
 
-        top = (1.0 - wx) * p00 + wx * p01
-        bot = (1.0 - wx) * p10 + wx * p11
-        blended = ((1.0 - wy) * top + wy * bot) / np.float32(255.0)  # (out_h, out_w, 3)
+        top = (np.float32(1.0) - wx) * p00 + wx * p01
+        bot = (np.float32(1.0) - wx) * p10 + wx * p11
+        blended = ((np.float32(1.0) - wy) * top + wy * bot) / np.float32(255.0)
         chw = np.transpose(blended, (2, 0, 1))
         out[b] = (chw - mean_arr) / std_arr
 
     return out
 
 
-def _get_cuda_kernel():
-    """Compile (once) and return the Numba CUDA bilinear resize + normalize kernel."""
-    global _CACHED_CUDA_KERNEL
-    if _CACHED_CUDA_KERNEL is not None:
-        return _CACHED_CUDA_KERNEL
+def _get_cupy_kernel():
+    """Compile (once) and return the CuPy RawKernel for bilinear resize + normalize."""
+    global _CACHED_CUPY_KERNEL
+    if _CACHED_CUPY_KERNEL is not None:
+        return _CACHED_CUPY_KERNEL
 
-    from numba import cuda  # type: ignore[import-not-found]
+    import cupy as cp  # type: ignore[import-not-found]
 
-    @cuda.jit
-    def _resize_normalize_cuda_kernel(d_packed, d_meta, d_mean, d_std, out_h, out_w, d_out):
-        """3D CUDA kernel: (ox, oy, b) -> bilinear resize + (val/255 - mean)/std into NCHW.
-
-        Grid/Block layout:
-          * block = (16, 16, 1) -> 256 threads (8 warps) per thread block.
-          * grid  = (ceil(out_w / 16), ceil(out_h / 16), batch_size).
-          * threadIdx.x maps to output column ``ox`` (stride-1 axis in NCHW), ensuring
-            coalesced global memory writes when adjacent threads write d_out[b, c, oy, ox].
-        """
-        ox = cuda.blockIdx.x * cuda.blockDim.x + cuda.threadIdx.x
-        oy = cuda.blockIdx.y * cuda.blockDim.y + cuda.threadIdx.y
-        b = cuda.blockIdx.z
-
-        batch_size = d_meta.shape[0]
-        if b >= batch_size or oy >= out_h or ox >= out_w:
-            return
-
-        in_h = d_meta[b, 0]
-        in_w = d_meta[b, 1]
-        offset = d_meta[b, 2]
-
-        fy = (oy + 0.5) * (in_h / out_h) - 0.5
-        if fy < 0.0:
-            fy = 0.0
-        elif fy > in_h - 1.0:
-            fy = float(in_h - 1)
-
-        fx = (ox + 0.5) * (in_w / out_w) - 0.5
-        if fx < 0.0:
-            fx = 0.0
-        elif fx > in_w - 1.0:
-            fx = float(in_w - 1)
-
-        y0 = int(math.floor(fy))
-        x0 = int(math.floor(fx))
-        y1 = y0 + 1 if (y0 + 1) < in_h else y0
-        x1 = x0 + 1 if (x0 + 1) < in_w else x0
-
-        wy = fy - y0
-        wx = fx - x0
-
-        base00 = offset + (y0 * in_w + x0) * 3
-        base01 = offset + (y0 * in_w + x1) * 3
-        base10 = offset + (y1 * in_w + x0) * 3
-        base11 = offset + (y1 * in_w + x1) * 3
-
-        for c in range(3):
-            p00 = float(d_packed[base00 + c])
-            p01 = float(d_packed[base01 + c])
-            p10 = float(d_packed[base10 + c])
-            p11 = float(d_packed[base11 + c])
-
-            top = (1.0 - wx) * p00 + wx * p01
-            bot = (1.0 - wx) * p10 + wx * p11
-            val = ((1.0 - wy) * top + wy * bot) / 255.0
-            d_out[b, c, oy, ox] = (val - d_mean[c]) / d_std[c]
-
-    _CACHED_CUDA_KERNEL = _resize_normalize_cuda_kernel
-    return _CACHED_CUDA_KERNEL
+    _CACHED_CUPY_KERNEL = cp.RawKernel(_RESIZE_NORMALIZE_CUDA_SRC, "resize_normalize_bilinear")
+    return _CACHED_CUPY_KERNEL
 
 
 def pack_rgb_batch(rgb_images: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -267,15 +277,15 @@ def preprocess_batch_cuda(
     mean: tuple[float, float, float] = IMAGE_MEAN,
     std: tuple[float, float, float] = IMAGE_STD,
 ) -> tuple[np.ndarray, dict]:
-    """Run the Numba CUDA resize+normalize kernel (includes H2D, kernel, D2H, synchronize)."""
-    from numba import cuda  # type: ignore[import-not-found]
+    """Run the CuPy RawKernel resize+normalize kernel (H2D, explicit grid/block launch, D2H, sync)."""
+    import cupy as cp  # type: ignore[import-not-found]
 
     out_h, out_w = int(out_size[0]), int(out_size[1])
     batch = len(rgb_images)
     if batch == 0:
         return np.empty((0, 3, out_h, out_w), dtype=np.float32), {"grid": (0, 0, 0), "block": _CUDA_BLOCK_2D}
 
-    kernel = _get_cuda_kernel()
+    kernel = _get_cupy_kernel()
     packed_rgb, img_meta = pack_rgb_batch(rgb_images)
     mean_arr = np.asarray(mean, dtype=np.float32)
     std_arr = np.asarray(std, dtype=np.float32)
@@ -286,25 +296,39 @@ def preprocess_batch_cuda(
         batch,
     )
 
-    cuda.synchronize()
+    cp.cuda.runtime.deviceSynchronize()
     t0 = time.perf_counter()
 
     # Host-to-Device (H2D) transfers
-    d_packed = cuda.to_device(packed_rgb)
-    d_meta = cuda.to_device(img_meta)
-    d_mean = cuda.to_device(mean_arr)
-    d_std = cuda.to_device(std_arr)
-    d_out = cuda.device_array((batch, 3, out_h, out_w), dtype=np.float32)
+    d_packed = cp.asarray(packed_rgb, dtype=cp.uint8)
+    d_meta = cp.asarray(img_meta.ravel(), dtype=cp.int64)
+    d_mean = cp.asarray(mean_arr, dtype=cp.float32)
+    d_std = cp.asarray(std_arr, dtype=cp.float32)
+    d_out = cp.empty((batch, 3, out_h, out_w), dtype=cp.float32)
 
-    # Kernel launch
-    kernel[grid, _CUDA_BLOCK_2D](d_packed, d_meta, d_mean, d_std, out_h, out_w, d_out)
+    # Explicit grid/block launch of CUDA C RawKernel
+    kernel(
+        grid,
+        _CUDA_BLOCK_2D,
+        (
+            d_packed,
+            d_meta,
+            d_mean,
+            d_std,
+            np.int32(batch),
+            np.int32(out_h),
+            np.int32(out_w),
+            d_out,
+        ),
+    )
 
-    # Device-to-Host (D2H) transfer + explicit CUDA stream/context synchronization
-    host_out = d_out.copy_to_host()
-    cuda.synchronize()
+    # Device-to-Host (D2H) transfer + explicit CUDA synchronization
+    host_out = cp.asnumpy(d_out)
+    cp.cuda.runtime.deviceSynchronize()
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     return host_out, {
+        "backend": "CuPy RawKernel (CUDA C)",
         "grid": grid,
         "block": _CUDA_BLOCK_2D,
         "preprocess_ms": round(elapsed_ms, 4),
@@ -370,43 +394,6 @@ def infer_batch_torch(
     return probs_host, elapsed_ms
 
 
-def _ela_signal_fallback_pct(raw_bytes: bytes, rgb: np.ndarray) -> float:
-    """Deterministic CPU signal-forensics fallback (ELA + block residual localized contrast).
-
-    Used ONLY when ``torch``/``transformers`` are not installed (e.g. lightweight CPU laptop
-    venv without ``requirements-gpu.txt``). Explicitly labeled as a non-GPU, non-ViT CPU
-    signal fallback in ``model_name`` and ``backend``.
-    """
-    buf = io.BytesIO()
-    Image.fromarray(rgb).save(buf, format="JPEG", quality=90)
-    with Image.open(io.BytesIO(buf.getvalue())) as recompressed:
-        rec_rgb = np.asarray(recompressed.convert("RGB"), dtype=np.float32)
-
-    diff = np.abs(rgb.astype(np.float32) - rec_rgb).mean(axis=2)  # (H, W)
-    h, w = diff.shape
-    bh, bw = max(1, h // 16), max(1, w // 16)
-    cropped = diff[: bh * 16, : bw * 16]
-    if bh >= 2 and bw >= 2:
-        blocks = cropped.reshape(16, bh, 16, bw).mean(axis=(1, 3))
-        p95 = float(np.percentile(blocks, 95))
-        med = float(np.median(blocks)) + 0.5
-        block_contrast = (p95 - med) / med
-    else:
-        block_contrast = 0.0
-
-    # Local smoothness discontinuity (detects blurred patches pasted next to sharp regions)
-    gx = np.abs(np.diff(rgb.astype(np.float32), axis=1)).mean(axis=2)
-    if bh >= 2 and bw >= 2 and gx.shape[1] >= bw * 16:
-        g_blocks = gx[: bh * 16, : bw * 16].reshape(16, bh, 16, bw).mean(axis=(1, 3))
-        smooth_ratio = float(np.percentile(g_blocks, 90) / (np.percentile(g_blocks, 10) + 1.0))
-    else:
-        smooth_ratio = 1.0
-
-    raw_signal = 0.55 * min(block_contrast / 3.0, 1.5) + 0.45 * min(max(smooth_ratio - 2.0, 0.0) / 12.0, 1.5)
-    score = 100.0 / (1.0 + math.exp(-3.2 * (raw_signal - 0.55)))
-    return round(float(min(99.9, max(0.1, score))), 2)
-
-
 def detect_images(
     items: list[dict],
     threshold: float = DEFAULT_THRESHOLD,
@@ -416,31 +403,41 @@ def detect_images(
 ) -> dict:
     """Run deepfake assessment on ``items`` (each ``{'id': str, 'bytes': bytes, ...}``).
 
-    Never labels CPU execution as GPU execution, and returns explicit error records for
-    unreadable or unsupported images.
+    - GPU status equals ``torch.cuda.is_available()`` (inference on GPU).
+    - If GPU inference is active and only the CuPy RawKernel backend fails, the real
+      exception text is surfaced in ``banner`` and preprocessing is labeled CPU.
+    - Never silently substitutes an ELA heuristic when torch/transformers are missing.
+    - Never labels CPU execution as GPU execution.
     """
     use_cuda = (not force_cpu) and has_cuda_gpu()
     has_hf = has_torch_transformers()
 
-    if use_cuda and has_hf:
+    preprocess_device = "cpu"
+    inference_device = "cuda" if (use_cuda and has_hf) else "cpu"
+    kernel_error: str | None = None
+
+    if not has_hf:
+        device = "cpu"
+        backend = "CPU (inference unavailable — torch/transformers not installed)"
+        active_model_name = f"unavailable (install requirements-gpu.txt for {model_id})"
+        banner = (
+            f"{CPU_FALLBACK_BANNER} — torch/transformers not installed; "
+            "deepfake inference is unavailable (no heuristic substituted)."
+        )
+    elif use_cuda:
         device = "cuda"
-        backend = "GPU (Numba CUDA kernel + PyTorch CUDA Hugging Face ViT)"
+        preprocess_device = "cuda"
+        backend = "GPU (CuPy RawKernel CUDA C + PyTorch CUDA Hugging Face ViT)"
         active_model_name = model_id
         banner = None
-    elif has_hf:
+    else:
         device = "cpu"
         backend = "CPU (NumPy bilinear + PyTorch CPU Hugging Face ViT)"
         active_model_name = model_id
         banner = CPU_FALLBACK_BANNER
-    else:
-        device = "cpu"
-        backend = "CPU (NumPy bilinear + ELA/gradient signal fallback; torch/transformers not installed)"
-        active_model_name = f"cpu-ela-signal-fallback (install requirements-gpu.txt for {model_id})"
-        banner = CPU_FALLBACK_BANNER
 
     valid_indices: list[int] = []
     valid_rgbs: list[np.ndarray] = []
-    valid_raws: list[bytes] = []
     records: list[dict] = []
 
     for idx, item in enumerate(items):
@@ -459,6 +456,8 @@ def detect_images(
                 "uncertain_band": float(uncertain_band),
                 "model_name": active_model_name,
                 "device": device,
+                "preprocess_device": preprocess_device,
+                "inference_device": inference_device,
             })
             continue
 
@@ -475,12 +474,30 @@ def detect_images(
                 "uncertain_band": float(uncertain_band),
                 "model_name": active_model_name,
                 "device": device,
+                "preprocess_device": preprocess_device,
+                "inference_device": inference_device,
+            })
+            continue
+
+        if not has_hf:
+            records.append({
+                "id": item_id,
+                "sha256": sha256,
+                "status": "error",
+                "error": "torch/transformers not installed; install requirements-gpu.txt to run the HF ViT model.",
+                "likelihood_pct": None,
+                "label": "unavailable",
+                "threshold": float(threshold),
+                "uncertain_band": float(uncertain_band),
+                "model_name": active_model_name,
+                "device": "cpu",
+                "preprocess_device": "cpu",
+                "inference_device": "cpu",
             })
             continue
 
         valid_indices.append(idx)
         valid_rgbs.append(rgb)
-        valid_raws.append(bytes(raw))
         records.append({
             "id": item_id,
             "sha256": sha256,
@@ -492,32 +509,43 @@ def detect_images(
             "uncertain_band": float(uncertain_band),
             "model_name": active_model_name,
             "device": device,
+            "preprocess_device": preprocess_device,
+            "inference_device": inference_device,
         })
 
     preprocess_ms = 0.0
     inference_ms = 0.0
     kernel_meta: dict = {}
 
-    if valid_rgbs:
+    if valid_rgbs and has_hf:
         if device == "cuda":
-            batch_nchw, kernel_meta = preprocess_batch_cuda(valid_rgbs)
-            preprocess_ms = float(kernel_meta["preprocess_ms"])
+            try:
+                batch_nchw, kernel_meta = preprocess_batch_cuda(valid_rgbs)
+                preprocess_ms = float(kernel_meta["preprocess_ms"])
+                preprocess_device = "cuda"
+            except Exception as exc:
+                kernel_error = f"{exc.__class__.__name__}: {exc}"
+                preprocess_device = "cpu"
+                t0 = time.perf_counter()
+                batch_nchw = preprocess_batch_cpu(valid_rgbs)
+                preprocess_ms = (time.perf_counter() - t0) * 1000.0
+                backend = (
+                    "Preprocessing: CPU (NumPy fallback — CuPy RawKernel failed) | "
+                    "Inference: GPU (PyTorch CUDA Hugging Face ViT)"
+                )
+                banner = (
+                    "Preprocessing ran on CPU (NOT GPU) because CuPy RawKernel failed: "
+                    f"{kernel_error}"
+                )
+                for rec_idx in valid_indices:
+                    records[rec_idx]["preprocess_device"] = "cpu"
+
             scores, inference_ms = infer_batch_torch(batch_nchw, device_str="cuda", model_id=model_id)
-        elif has_hf:
+        else:
             t0 = time.perf_counter()
             batch_nchw = preprocess_batch_cpu(valid_rgbs)
             preprocess_ms = (time.perf_counter() - t0) * 1000.0
             scores, inference_ms = infer_batch_torch(batch_nchw, device_str="cpu", model_id=model_id)
-        else:
-            t0 = time.perf_counter()
-            _ = preprocess_batch_cpu(valid_rgbs)
-            preprocess_ms = (time.perf_counter() - t0) * 1000.0
-            t1 = time.perf_counter()
-            scores = np.asarray(
-                [_ela_signal_fallback_pct(raw, rgb) for raw, rgb in zip(valid_raws, valid_rgbs)],
-                dtype=np.float32,
-            )
-            inference_ms = (time.perf_counter() - t1) * 1000.0
 
         for pos, rec_idx in enumerate(valid_indices):
             pct = round(float(scores[pos]), 2)
@@ -527,6 +555,9 @@ def detect_images(
     return {
         "device": device,
         "is_cuda": device == "cuda",
+        "preprocess_device": preprocess_device,
+        "inference_device": inference_device,
+        "kernel_error": kernel_error,
         "backend": backend,
         "model_name": active_model_name,
         "hf_model_id": model_id,

@@ -109,6 +109,8 @@ def _plain_sentence(f: dict) -> str:
             f"This image is {sim_txt} similar to your photo; the model rates it "
             f"{df_pct:.1f}% {df_lbl} (model output, not proof of manipulation)."
         )
+    if df_lbl in {"unavailable", "error", "unsupported/unreadable"}:
+        return f"This image is {sim_txt} similar to your photo; deepfake score is {df_lbl}."
     return f"This image is {sim_txt} similar to your photo (non-matching metadata preview)."
 
 
