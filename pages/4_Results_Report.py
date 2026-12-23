@@ -106,12 +106,11 @@ def _plain_sentence(f: dict) -> str:
     df_lbl = f.get("deepfake_label") or "unscored"
     if isinstance(df_pct, (int, float)):
         return (
-            f"This image is {sim_txt} similar to your photo; the model rates it "
-            f"{df_pct:.1f}% {df_lbl} (model output, not proof of manipulation)."
+            f"{sim_txt} similar · {df_pct:.1f}% {df_lbl} (Model output, not proof)."
         )
     if df_lbl in {"unavailable", "error", "unsupported/unreadable"}:
-        return f"This image is {sim_txt} similar to your photo; deepfake score is {df_lbl}."
-    return f"This image is {sim_txt} similar to your photo (non-matching metadata preview)."
+        return f"{sim_txt} similar · deepfake score {df_lbl}."
+    return f"{sim_txt} similar · metadata preview only."
 
 
 def main() -> None:
@@ -123,8 +122,9 @@ def main() -> None:
         return
 
     hero(
-        "Results & Report",
-        "Review plain-language match findings, inspect metadata, and build a verifiable evidence package.",
+        "Results",
+        "Inspect match metadata, export evidence ZIP, preview report.",
+        icon_name="file",
     )
 
     scan = st.session_state.get("last_scan")
@@ -260,14 +260,13 @@ def main() -> None:
                 st.success(f"[SIMULATED] Recorded receipt `{receipt['receipt_id']}` (no network transmission).")
 
     explainer(
-        "The ZIP archive packs only the selected matched images, source URLs, EXIF checks, model limitation "
-        "notes, the hash-linked audit ledger (IDs and hashes only — zero private vault images), and a per-file "
-        "SHA-256 `manifest.json`."
+        "The ZIP includes matched images, source URLs, EXIF checks, model limitations, the hash-linked audit "
+        "ledger (no private vault photos), and a SHA-256 `manifest.json`.",
+        title="Details",
     )
     explainer(
-        "Deepfake scores (0–100%) are model probabilities, not manipulated-pixel percentages or proof of forgery. "
-        "EXIF metadata can be stripped or forged and cannot establish uploader identity or location. NCCIA "
-        "submission in DeepGuard is strictly local and SIMULATED."
+        "Deepfake scores are model outputs, not proof of manipulation. Metadata cannot establish uploader "
+        "identity or location. NCCIA submission is strictly local and SIMULATED."
         + (f" ({det['banner']})" if det.get("banner") else ""),
         title="Limitations",
     )

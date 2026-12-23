@@ -33,8 +33,9 @@ def main() -> None:
         return
 
     hero(
-        "Image Vault",
-        "Encrypt reference photos per account and generate fingerprints for look-alike detection.",
+        "Vault",
+        "Encrypt reference photos and generate matching fingerprints.",
+        icon_name="lock",
     )
 
     key_ready = has_fernet_key()
@@ -124,9 +125,9 @@ def main() -> None:
                                 st.rerun()
 
     explainer(
-        "Each uploaded file is validated as a genuine image, fingerprinted with SHA-256 (exact byte match) "
-        "and a 64-bit DCT perceptual hash (visual similarity), and encrypted with Fernet AES before saving. "
-        "Private vault photos are blocked from external reverse-image uploads unless explicitly marked safe to share."
+        "Uploaded files are validated, fingerprinted (`SHA-256` + `64-bit pHash`), and Fernet-encrypted per account. "
+        "Private photos are blocked from reverse-image uploads unless marked safe to share.",
+        title="Details",
     )
 
 

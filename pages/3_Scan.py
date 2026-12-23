@@ -254,11 +254,15 @@ def _render_sources_table(res: dict) -> None:
     for cat, stats in res["summary"]["by_category"].items():
         lbl_pill = source_label_badge(stats.get("source_label", "SIMULATED"))
         is_down = stats["inaccessible"] > 0 and stats["match"] == 0 and stats["no_match"] == 0
-        st_txt = "inaccessible" if is_down else ("partial" if stats["inaccessible"] > 0 else "ok")
+        st_pill = (
+            status_badge("UNREACHABLE", "unreachable")
+            if is_down
+            else (status_badge("PARTIAL", "warning") if stats["inaccessible"] > 0 else status_badge("OK", "ok"))
+        )
         rows_html.append(
             f"<tr><td><strong>{html.escape(cat)}</strong></td>"
             f"<td>{lbl_pill}</td>"
-            f"<td>{html.escape(st_txt)}</td>"
+            f"<td>{st_pill}</td>"
             f"<td>{stats['selected']}</td>"
             f"<td><strong>{stats['match']}</strong></td>"
             f"<td>{stats['no_match']}</td>"
@@ -283,23 +287,19 @@ def render_result(res: dict) -> None:
         f"{t['inaccessible']} unreachable"
     )
     st.markdown(
-        f'<div class="dg-card" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.6rem;">'
-        f"<div><strong style='font-size:1.15rem;'>{html.escape(summary_line)}</strong> "
-        f"<span style='font-size:0.9rem;'>({res['execution']} · {res['wall_time_s']:.3f} s)</span></div>"
+        f'<div class="dg-glass" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.6rem;">'
+        f"<div><strong style='font-size:1.15rem;color:#EEEAD7;'>{html.escape(summary_line)}</strong> "
+        f"<span style='font-size:0.9rem;color:#EEEAD7;'>({res['execution']} · {res['wall_time_s']:.3f} s)</span></div>"
         f"<div>{comp_badge}</div></div>",
         unsafe_allow_html=True,
     )
 
     tab_matches, tab_all, tab_sources, tab_acc = st.tabs(
-        ["Matches", "All candidates", "Sources", "Accuracy (TP/FP/FN/TN)"]
+        ["Matches", "Candidates", "Sources", "Accuracy"]
     )
 
     with tab_matches:
-        cpu_note = f" · {det['banner']}" if det.get("banner") else ""
-        st.caption(
-            f"60% cutoff: project rule, not an identity match · "
-            f"Deepfake score (`{det.get('model_name', 'model')}`): model output, not proof of manipulation{cpu_note}."
-        )
+        st.caption("60% threshold: Project rule, not an identity match · Deepfake score: Model output, not proof")
         qualifying_rows = [
             {
                 "source_label": r.get("source_label", "SIMULATED"),
@@ -382,9 +382,10 @@ def main() -> None:
         return
 
     hero(
-        "Scan & Detect",
-        "Search simulated or live sources in parallel and score visual matches for manipulation.",
+        "Scan",
+        "Search sources in parallel and score visual matches.",
         badge_html=status_badge("SIMULATED", "simulated"),
+        icon_name="search",
     )
 
     if not has_fernet_key():
@@ -669,14 +670,16 @@ def main() -> None:
         render_result(st.session_state["last_scan"])
 
     explainer(
-        "Rank 0 broadcasts your query fingerprint (`SHA-256` + `64-bit pHash`), `Scatterv` splits local files and "
-        "remote URLs across MPI ranks, workers compute Hamming similarity in RAM, and `Gatherv` collects and "
-        "deduplicates results. Qualifying matches (`>= 60%` or exact SHA-256) are then scored by the ViT classifier."
+        "Rank 0 broadcasts the fingerprint, `Scatterv` splits candidates across MPI ranks, workers compute "
+        "Hamming similarity in RAM, and `Gatherv` deduplicates results. Qualifying matches go to the ViT classifier.",
+        title="Details",
     )
     explainer(
-        "60% visual similarity is an educational screening rule, not proof of identity. Deepfake scores (0–100%) "
-        "are probabilistic model outputs, not manipulated-pixel percentages or proof of forgery. Live search covers "
-        "only the configured public APIs and authorized pages.",
+        "60% similarity is a project rule, not an identity match. Deepfake scores (0–100%) are model outputs, "
+        "not proof or manipulated-pixel percentages. Live search covers only configured public APIs and "
+        "authorized pages; the Tor lab is self-hosted and simulated."
+        + (f"\n\nActive detector note: {st.session_state['last_scan']['detection']['banner']}"
+           if st.session_state.get("last_scan", {}).get("detection", {}).get("banner") else ""),
         title="Limitations",
     )
 

@@ -153,15 +153,15 @@ def _registration_checkmark_html(msg: str) -> str:
 
 
 def render_auth_gate(db_path: Path | str | None = None) -> dict | None:
-    """Render minimal two-column sign-in (logo + tagline on left, form on right)."""
-    from deepguard.theme import auth_hero_panel
+    """Render centered glass sign-in card (logo, tagline, form, Sign in / Register switch)."""
+    from deepguard.theme import shield_svg
 
     user = get_current_user()
     if user is not None:
         with st.sidebar:
             st.markdown(
-                f'<div style="border-top:1px solid rgba(117,125,111,0.5);padding-top:0.65rem;'
-                f'margin-top:0.75rem;font-size:0.9rem;">'
+                f'<div style="border-top:1px solid rgba(238,234,215,0.2);padding-top:0.65rem;'
+                f'margin-top:0.75rem;font-size:0.92rem;color:#EEEAD7;">'
                 f"User: <strong>{user['username']}</strong></div>",
                 unsafe_allow_html=True,
             )
@@ -170,54 +170,59 @@ def render_auth_gate(db_path: Path | str | None = None) -> dict | None:
                 st.rerun()
         return user
 
-    left_col, right_col = st.columns([1.05, 1.0], gap="large")
-    with left_col:
-        st.markdown(auth_hero_panel(), unsafe_allow_html=True)
-
-    with right_col:
-        login_tab, register_tab = st.tabs(["Sign In", "Register"])
-
-        with login_tab:
-            with st.form("login_form"):
-                username = st.text_input("Username")
-                password = st.text_input("Password", type="password")
-                submitted = st.form_submit_button("Sign In", type="primary")
-            if submitted:
-                if not username.strip() or not password:
-                    st.error("Enter username and password.")
-                else:
-                    authed = authenticate_user(username, password, db_path=db_path)
-                    if authed is None:
-                        st.error("Invalid username or password.")
-                    else:
-                        st.session_state["auth_user"] = authed
-                        st.rerun()
-
-        with register_tab:
-            new_user = st.text_input("Username (min 3 chars)", key="dg_reg_user")
-            new_pw = st.text_input("Password (min 6 chars)", type="password", key="dg_reg_pw")
-            st.markdown(_password_strength_html(new_pw), unsafe_allow_html=True)
-            confirm_pw = st.text_input("Confirm password", type="password", key="dg_reg_pw2")
-            reg_consent = st.checkbox(
-                "Educational prototype: local encrypted vault, probabilistic results.",
-                value=False,
-                key="dg_reg_consent",
+    _, center, _ = st.columns([1, 1.45, 1])
+    with center:
+        with st.container(border=True):
+            st.markdown(
+                f'<div class="dg-auth-head">'
+                f'<div class="dg-auth-logo">{shield_svg(52, cream_stroke=True)}</div>'
+                f'<div class="dg-auth-tagline">Protect your face. Prove the fake.</div>'
+                f"</div>",
+                unsafe_allow_html=True,
             )
+            login_tab, register_tab = st.tabs(["Sign in", "Register"])
 
-            if st.button("Create Account", type="primary", key="dg_reg_submit"):
-                if len(new_user.strip()) < 3:
-                    st.error("Username must be at least 3 characters.")
-                elif len(new_pw) < 6:
-                    st.error("Password must be at least 6 characters.")
-                elif new_pw != confirm_pw:
-                    st.error("Passwords do not match.")
-                elif not reg_consent:
-                    st.error("Tick the consent checkbox first.")
-                else:
-                    ok, msg = register_user(new_user, new_pw, db_path=db_path)
-                    if ok:
-                        st.markdown(_registration_checkmark_html(msg), unsafe_allow_html=True)
+            with login_tab:
+                with st.form("login_form"):
+                    username = st.text_input("Username", placeholder="Username")
+                    password = st.text_input("Password", type="password", placeholder="Password")
+                    submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
+                if submitted:
+                    if not username.strip() or not password:
+                        st.error("Enter username and password.")
                     else:
-                        st.error(msg)
+                        authed = authenticate_user(username, password, db_path=db_path)
+                        if authed is None:
+                            st.error("Invalid username or password.")
+                        else:
+                            st.session_state["auth_user"] = authed
+                            st.rerun()
+
+            with register_tab:
+                new_user = st.text_input("Username", placeholder="Min 3 characters", key="dg_reg_user")
+                new_pw = st.text_input("Password", type="password", placeholder="Min 6 characters", key="dg_reg_pw")
+                st.markdown(_password_strength_html(new_pw), unsafe_allow_html=True)
+                confirm_pw = st.text_input("Confirm password", type="password", placeholder="Repeat password", key="dg_reg_pw2")
+                reg_consent = st.checkbox(
+                    "Educational prototype: local vault, probabilistic results.",
+                    value=False,
+                    key="dg_reg_consent",
+                )
+
+                if st.button("Create account", type="primary", key="dg_reg_submit", use_container_width=True):
+                    if len(new_user.strip()) < 3:
+                        st.error("Username must be at least 3 characters.")
+                    elif len(new_pw) < 6:
+                        st.error("Password must be at least 6 characters.")
+                    elif new_pw != confirm_pw:
+                        st.error("Passwords do not match.")
+                    elif not reg_consent:
+                        st.error("Tick consent first.")
+                    else:
+                        ok, msg = register_user(new_user, new_pw, db_path=db_path)
+                        if ok:
+                            st.markdown(_registration_checkmark_html(msg), unsafe_allow_html=True)
+                        else:
+                            st.error(msg)
 
     return None

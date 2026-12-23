@@ -32,8 +32,9 @@ def main() -> None:
         return
 
     hero(
-        "Audit Chain",
-        "Verify the tamper-evident hash chain of security actions without exposing photos or filenames.",
+        "Audit",
+        "Tamper-evident hash chain of actions without photos or filenames.",
+        icon_name="chain",
     )
 
     records = list_records()
@@ -107,9 +108,9 @@ def main() -> None:
                     _show_result(verify_chain(), "Real log (untouched)")
 
     explainer(
-        "Record #1 is a GENESIS anchor with `prev_hash = '0' * 64`. Every subsequent event (register, login, "
-        "upload, delete, scan, detect, report) hashes its fields together with the previous row's `curr_hash`, "
-        "making silent edits detectable at the exact modified row."
+        "Record #1 (`GENESIS`) uses `prev_hash = '0' * 64`. Each event hashes its fields with the previous "
+        "`curr_hash` so edits break the chain at that exact ID.",
+        title="Details",
     )
 
 
