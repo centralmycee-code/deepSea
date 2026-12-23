@@ -1,4 +1,4 @@
-"""Shared Streamlit UI helpers, runtime capability detection, and compact top status strip."""
+"""Shared runtime capability detection and Home-page compact status strip."""
 
 from __future__ import annotations
 
@@ -36,40 +36,31 @@ def detect_runtime_capabilities() -> dict[str, bool]:
     return {"cuda": has_cuda, "mpi": has_mpi}
 
 
-def render_environment_banners(mpi_ranks: int = 1, show_alerts: bool = True) -> dict[str, bool]:
-    """Render the compact top status badge strip + concise spec-required notices."""
+def render_status_strip(mpi_ranks: int = 1) -> dict[str, bool]:
+    """Render the small Home status strip: Mode, Compute (GPU or CPU), MPI (ranks)."""
     caps = detect_runtime_capabilities()
     demo = is_demo_mode()
 
-    data_badge = status_badge("SIMULATED data (default)", "simulated") if demo else status_badge("LIVE mode", "live")
-    gpu_badge = (
-        status_badge("CUDA GPU active", "ok")
-        if caps["cuda"]
-        else status_badge("CPU preview", "warning")
-    )
-    mpi_label = f"MPI: {mpi_ranks} ranks" if caps["mpi"] else "MPI: 1 rank (single-process)"
-    mpi_badge = status_badge(mpi_label, "ok" if caps["mpi"] else "neutral")
-    proto_badge = status_badge("Probabilistic prototype", "neutral")
+    mode_badge = status_badge("SIMULATED", "simulated") if demo else status_badge("LIVE", "live")
+    comp_badge = status_badge("GPU", "gpu") if caps["cuda"] else status_badge("CPU", "cpu")
+    ranks_txt = f"{mpi_ranks} ranks" if caps["mpi"] else "1 rank"
 
     st.markdown(
         f'<div class="dg-status-strip">'
-        f'<span class="dg-strip-title">System Status</span>'
-        f"{data_badge}{gpu_badge}{mpi_badge}{proto_badge}"
+        f"<span><strong>Mode:</strong> {mode_badge}</span>"
+        f"<span><strong>Compute:</strong> {comp_badge}</span>"
+        f"<span><strong>MPI:</strong> {ranks_txt}</span>"
         f"</div>",
         unsafe_allow_html=True,
     )
+    return caps
 
-    if show_alerts:
+
+def render_environment_banners() -> dict[str, bool]:
+    """Keep compatibility with smoke tests inside a collapsed Limitations expander."""
+    caps = detect_runtime_capabilities()
+    with st.expander("Limitations", expanded=False):
+        st.info("Educational prototype, probabilistic results.")
         if not caps["cuda"]:
-            c1, c2 = st.columns([1, 1.35])
-            with c1:
-                st.info("Educational prototype, probabilistic results", icon="ℹ️")
-            with c2:
-                st.warning(
-                    "CPU fallback: does not satisfy the CUDA requirement (run Colab T4 notebook for GPU).",
-                    icon="⚠️",
-                )
-        else:
-            st.info("Educational prototype, probabilistic results", icon="ℹ️")
-
+            st.warning("CPU fallback: does not satisfy the CUDA requirement (run Colab T4 notebook for GPU).")
     return caps
